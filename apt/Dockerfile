@@ -594,6 +594,8 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
     wasi-libc \
     libclang-rt-dev-wasm32 \
     wine \
+    nsis \
+    wixl \
     mold \
     llvm \
   && apt-get clean \
