@@ -43,6 +43,9 @@ ARG QT_VERSION=6.11.2
 # find_package(... REQUIRED); qtwebsockets is what qthttpserver needs to
 # resolve, as the distro package set already reflects.
 ARG QT_DESKTOP_MODULES="qt5compat qtwebchannel qtwebengine qtwebsockets qtpositioning qthttpserver qtquick3d qtshadertools"
+# A new sccache changes cache keys, so every image moves to it at once.
+# rpm/Dockerfile has the same version.
+ARG SCCACHE_VERSION=0.20.1
 
 # ── base: OpenModelica build dependencies only ────────────────────────────────
 FROM ${DISTRO}:${VERSION} AS base
@@ -154,6 +157,7 @@ ARG BINARYEN_SHA256="0a18362361ad05465118cd8eeb72edaeec89de6894bc283576ef4e07aa3
 # cargo-zigbuild#477), which detaches the list from `-exported_symbols_list`, so
 # the zigprime cdylib below fails to link for *-apple-darwin.
 ARG CARGO_ZIGBUILD_VERSION="0.23.3"
+ARG SCCACHE_VERSION
 
 ENV RUSTUP_HOME=/opt/rust/rustup \
   CARGO_HOME=/opt/rust/cargo \
@@ -175,7 +179,7 @@ RUN curl https://sh.rustup.rs | bash -s -- -y \
     . "$CARGO_HOME/env" && \
     which cargo && cargo --version && \
     rustup component add rustc-codegen-cranelift-preview clippy rustfmt rust-src && \
-    cargo install sccache --locked && \
+    cargo install sccache --locked --version "${SCCACHE_VERSION}" && \
     cargo install cargo-nextest --locked && \
     curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" -o /tmp/binaryen.tar.gz && \
     echo "${BINARYEN_SHA256}  /tmp/binaryen.tar.gz" | sha256sum -c - && \
@@ -414,11 +418,12 @@ ENV PATH="/opt/venv/bin:$PATH"
 ENV RUSTUP_HOME=/usr/local/rustup \
   CARGO_HOME=/usr/local/cargo \
   PATH=/usr/local/cargo/bin:$PATH
+ARG SCCACHE_VERSION
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
   && apt-get install -qy --no-install-recommends curl libssl-dev pkg-config \
   && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
      | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
-  && cargo install sccache --locked \
+  && cargo install sccache --locked --version "${SCCACHE_VERSION}" \
   && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git" \
   && chmod ugo+rwx -R /usr/local/rustup /usr/local/cargo \
   && apt-get clean \
