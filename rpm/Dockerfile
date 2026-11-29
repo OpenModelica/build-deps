@@ -35,6 +35,8 @@
 
 ARG DISTRO=almalinux
 ARG VERSION=10
+# The version of apt/Dockerfile: a new sccache changes cache keys.
+ARG SCCACHE_VERSION=0.20.1
 
 # ── base: OpenModelica build dependencies only ────────────────────────────────
 FROM ${DISTRO}:${VERSION} AS base
@@ -269,11 +271,12 @@ ENV PATH="/opt/venv/bin:$PATH"
 ENV RUSTUP_HOME=/usr/local/rustup \
   CARGO_HOME=/usr/local/cargo \
   PATH=/usr/local/cargo/bin:$PATH
+ARG SCCACHE_VERSION
 RUN dnf install -y openssl-devel pkgconfig \
   && (command -v curl > /dev/null || dnf install -y curl) \
   && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
      | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
-  && cargo install sccache --locked \
+  && cargo install sccache --locked --version "${SCCACHE_VERSION}" \
   && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git" \
   && chmod ugo+rwx -R /usr/local/rustup /usr/local/cargo \
   && dnf clean all \
