@@ -41,8 +41,9 @@ ARG QT_VERSION=6.11.2
 # it does not resolve for win64_msvc2022_arm64_cross_compiled.
 # qt5compat is Core5Compat and qtwebengine the Documentation view, both
 # find_package(... REQUIRED); qtwebsockets is what qthttpserver needs to
-# resolve, as the distro package set already reflects.
-ARG QT_DESKTOP_MODULES="qt5compat qtwebchannel qtwebengine qtwebsockets qtpositioning qthttpserver qtquick3d qtshadertools"
+# resolve, as the distro package set already reflects. qtquicktimeline is what
+# Quick3D's AssetUtils library links.
+ARG QT_DESKTOP_MODULES="qt5compat qtwebchannel qtwebengine qtwebsockets qtpositioning qthttpserver qtquick3d qtquicktimeline qtshadertools"
 # A new sccache changes cache keys, so every image moves to it at once.
 # rpm/Dockerfile has the same version.
 ARG SCCACHE_VERSION=0.20.1
