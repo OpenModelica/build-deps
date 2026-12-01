@@ -596,6 +596,7 @@ RUN chmod ugo+rwx /opt/cargo-xwin
 
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
   && apt-get install -qy \
+    gdb \
     lld \
     wasi-libc \
     libclang-rt-dev-wasm32 \
