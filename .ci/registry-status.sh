@@ -9,9 +9,10 @@
 # all it does; it never builds anything.
 #
 # Required environment variables:
-#   TAG         Base tag (e.g. ubuntu-24.04) or release tag (ubuntu-24.04-2.1.0)
-#   REGISTRIES  Space-separated image repositories to check
-#   FORCE       "true" to answer build=true without asking the registries
+#   TAG          Base tag of the image, e.g. ubuntu-24.04
+#   REGISTRIES   Space-separated image repositories to check
+#   FORCE        "true" to answer build=true without asking the registries
+#   MOVING_TAGS  "true" to check the aliases (tags without -<semver>) too
 set -euo pipefail
 
 : "${TAG:?TAG is required}"
@@ -36,8 +37,8 @@ if [ "${FORCE}" = "true" ]; then
   answer true
 fi
 
-while IFS='|' read -r stage moving immutable; do
-  if stage_needs_build "${stage}" "${moving}" "${immutable}"; then
+while IFS='|' read -r stage tag alias; do
+  if ! stage_current "${stage}" "${tag}" "${alias}"; then
     answer true
   fi
 done < <(image_stage_tags)

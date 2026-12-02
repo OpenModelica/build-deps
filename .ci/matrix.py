@@ -13,36 +13,27 @@ and answers questions for the GitHub Actions workflows:
         The recipe of an image (context, Dockerfile, stages, build-args) is
         looked up from its base tag by ``matrix.py image``.
 
-    matrix.py image <tag>
-        Resolve a per-image tag such as ``ubuntu-24.04-2.1.0`` (synthesized
-        from the global ``v2.1.0`` release tag by ``publish-matrix``) to the
-        image it refers to and print shell ``key='value'`` assignments::
+    matrix.py image <base tag>
+        Resolve the base tag of an image such as ``ubuntu-24.04`` to its
+        recipe and print shell ``key='value'`` assignments::
 
             dir='ubuntu/24.04'
             base_tag='ubuntu-24.04'
-            semver='2.1.0'
+            semver='2.0.0'
             context='apt'
             dockerfile='apt/Dockerfile'
             target='full'
             build_args='DISTRO=ubuntu VERSION=24.04'
             addons='cmake-4'
 
-        Intended to be consumed with ``eval "$(python .ci/matrix.py image …)"``.
+        ``semver`` is the ``semver`` of ``matrix.yml``. Intended to be
+        consumed with ``eval "$(python .ci/matrix.py image …)"``.
 
-    matrix.py publish-matrix [<semver>]
-        Print, on one line, a JSON array of publish-job descriptors for every
-        image in the matrix.
-
-        Without ``<semver>``: returns moving-tag-only descriptors (used when
-        publishing from ``main`` or the scheduled rebuild)::
+    matrix.py publish-matrix
+        Print, on one line, a JSON array of publish-job descriptors, one per
+        image::
 
             [{"tag":"ubuntu-24.04"},{"tag":"ubuntu-22.04"}]
-
-        With ``<semver>``: returns immutable-tag descriptors synthesized from a
-        global release tag such as ``v2.1.0`` (pass the version without the
-        leading ``v``)::
-
-            [{"tag":"ubuntu-24.04-2.1.0"},{"tag":"ubuntu-22.04-2.1.0"}]
 """
 
 from __future__ import annotations
@@ -58,13 +49,23 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 MATRIX_FILE = os.path.join(HERE, "matrix.yml")
 
-SEMVER_RE = re.compile(r"^(?P<prefix>.+)-(?P<semver>\d+\.\d+\.\d+|[a-z][a-z0-9-]*)$")
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def load_matrix():
+    with open(MATRIX_FILE, encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
+def load_semver():
+    semver = str(load_matrix().get("semver") or "")
+    if not SEMVER_RE.match(semver):
+        sys.exit(f"error: {MATRIX_FILE}: semver '{semver}' is not MAJOR.MINOR.PATCH")
+    return semver
 
 
 def load_images():
-    with open(MATRIX_FILE, encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
-    images = data.get("images") or []
+    images = load_matrix().get("images") or []
     result = []
     for img in images:
         os_name = str(img["os"])
@@ -101,47 +102,18 @@ def cmd_all():
     print(json.dumps(result, separators=(",", ":")))
 
 
-def cmd_publish_matrix(semver: str | None = None):
-    images = load_images()
-    if semver is None:
-        result = [{"tag": img["base_tag"]} for img in images]
-    else:
-        result = [{"tag": f"{img['base_tag']}-{semver}"} for img in images]
+def cmd_publish_matrix():
+    result = [{"tag": img["base_tag"]} for img in load_images()]
     print(json.dumps(result, separators=(",", ":")))
 
 
 def cmd_image(tag: str):
     images = load_images()
-
-    # Exact base-tag match → moving-only publish (no semver).
     for img in images:
         if img["base_tag"] == tag:
             print(f"dir={shlex.quote(img['dir'])}")
             print(f"base_tag={shlex.quote(img['base_tag'])}")
-            print(f"semver=''")
-            print(f"context={shlex.quote(img['context'])}")
-            print(f"dockerfile={shlex.quote(img['dockerfile'])}")
-            print(f"target={shlex.quote(img['target'])}")
-            print(f"build_args={shlex.quote(img['build_args'])}")
-            print(f"addons={shlex.quote(img['addons'])}")
-            return
-
-    match = SEMVER_RE.match(tag)
-    if not match:
-        valid = ", ".join(img["base_tag"] for img in images)
-        sys.exit(
-            f"error: tag '{tag}' is not a known base tag and is not of the form "
-            f"<os>-<version>-<semver> (e.g. ubuntu-24.04 or ubuntu-24.04-2.1.0). "
-            f"Known base tags: {valid}"
-        )
-    prefix = match.group("prefix")
-    semver = match.group("semver")
-
-    for img in images:
-        if img["base_tag"] == prefix:
-            print(f"dir={shlex.quote(img['dir'])}")
-            print(f"base_tag={shlex.quote(img['base_tag'])}")
-            print(f"semver={shlex.quote(semver)}")
+            print(f"semver={shlex.quote(load_semver())}")
             print(f"context={shlex.quote(img['context'])}")
             print(f"dockerfile={shlex.quote(img['dockerfile'])}")
             print(f"target={shlex.quote(img['target'])}")
@@ -150,10 +122,7 @@ def cmd_image(tag: str):
             return
 
     valid = ", ".join(img["base_tag"] for img in images)
-    sys.exit(
-        f"error: no image matches tag prefix '{prefix}'. "
-        f"Known images: {valid}"
-    )
+    sys.exit(f"error: '{tag}' is not a base tag. Known base tags: {valid}")
 
 
 def _dockerfile_stages(path):
@@ -262,14 +231,14 @@ def main(argv):
     elif len(argv) >= 3 and argv[1] == "image":
         cmd_image(argv[2])
     elif len(argv) >= 2 and argv[1] == "publish-matrix":
-        cmd_publish_matrix(argv[2] if len(argv) >= 3 else None)
+        cmd_publish_matrix()
     elif len(argv) >= 4 and argv[1] == "recipe":
         cmd_recipe(argv[2], argv[3])
     elif len(argv) >= 4 and argv[1] == "parent":
         cmd_parent(argv[2], argv[3])
     else:
         sys.exit(
-            f"usage: {argv[0]} all | image <tag> | publish-matrix [<semver>] "
+            f"usage: {argv[0]} all | image <base tag> | publish-matrix "
             f"| recipe <dockerfile> <stage> | parent <dockerfile> <stage>"
         )
 

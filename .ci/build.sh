@@ -10,9 +10,11 @@
 # from scratch.
 #
 # Required environment variables:
-#   TAG         Moving base tag of the image, e.g. ubuntu-24.04
-#   REGISTRIES  Space-separated image repositories to compare hashes against
-#   FORCE       "true" to build every stage without asking the registries
+#   TAG          Base tag of the image, e.g. ubuntu-24.04
+#   REGISTRIES   Space-separated image repositories to compare hashes against
+#   FORCE        "true" to build every stage without asking the registries
+#   MOVING_TAGS  "true" when the aliases (tags without -<semver>) also count
+#                as published, i.e. for a pull request to main
 set -euo pipefail
 
 : "${TAG:?TAG is required}"
@@ -35,9 +37,9 @@ done
 # Stages built in this run, so an add-on whose parent was just built reuses it
 # from the local cache rather than the registry.
 built_here=" "
-while IFS='|' read -r stage moving immutable; do
-  if [ "${FORCE}" != "true" ] && ! stage_needs_build "${stage}" "${moving}" "${immutable}"; then
-    echo "Up to date: ${moving} — not building it"
+while IFS='|' read -r stage tag alias; do
+  if [ "${FORCE}" != "true" ] && stage_published "${stage}" "${tag}" "${alias}"; then
+    echo "Up to date: ${tag} — not building it"
     continue
   fi
   target_arg=()
@@ -50,13 +52,13 @@ while IFS='|' read -r stage moving immutable; do
     parent_out=$(parent_context_args "${stage}") || exit 1
     [ -n "${parent_out}" ] && mapfile -t parent_args <<<"${parent_out}"
   fi
-  echo "::group::Building ${moving}"
+  echo "::group::Building ${tag}"
   docker buildx build \
     --file "${dockerfile}" \
     "${common_args[@]}" "${target_arg[@]}" "${parent_args[@]}" \
     --label "${HASH_LABEL}=$(context_hash "${stage}")" \
-    --cache-to "type=gha,mode=max,scope=${moving}" \
-    --tag "local/build-deps:${moving}" \
+    --cache-to "type=gha,mode=max,scope=${tag%-"${semver}"}" \
+    --tag "local/build-deps:${tag}" \
     --load \
     "${context}"
   echo "::endgroup::"

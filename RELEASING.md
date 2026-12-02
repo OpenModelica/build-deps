@@ -1,133 +1,91 @@
-# Releasing a new image version
+# Versions and maintenance branches
 
-A "release" publishes **every image** — each base image and *all* of its
-add-ons — under both a moving and an immutable tag, to GHCR and Nexus.
-Releases are driven entirely by **git tags**; you never push images by hand.
+Every image is published as `<os>-<version>-<semver>`, and every add-on as
+`<os>-<version>-<addon>-<semver>`, for example `ubuntu-24.04-2.0.0` and
+`ubuntu-24.04-cmake-4-2.0.0`. `<semver>` is the `semver` in
+[.ci/matrix.yml][ci-matrix] of the branch that CI builds:
 
-> TL;DR — merge your change to `main`, then push a git tag
-> `v<semver>` (e.g. `v2.1.0`). CI does the rest.
+- `MAJOR.MINOR` is the next OpenModelica release when the semver is made, e.g.
+  `2.0` while the master branch of OpenModelica prepares 2.0.
+- `PATCH` counts the changes that can break a user of the images.
 
-## The tag grammar
+Pushes to `main` also publish each image without the `-<semver>` suffix
+(`ubuntu-24.04`). These tags always follow `main`.
 
-```text
-<os>-<os-version>-<semver>
+Users pin the tags with a semver. The master branch of OpenModelica and its
+maintenance branches use the same semver until `main` makes a change that can
+break one of them.
+
+Git tags do not build images. A tag `v<semver>` only marks the last commit of
+a semver on `main`.
+
+## A change that does not break users
+
+For example a new package, add-on or image, or an update of a pinned tool:
+
+1. Edit the Dockerfile and, for a new image or add-on, [.ci/matrix.yml][ci-matrix].
+2. Open a PR to `main` and keep `semver` as it is. The PR builds every image
+   whose recipe it changes, without a push.
+3. Merge. CI rebuilds the changed images and pushes them under the same tags.
+
+The weekly rebuild of `main` also pushes new images under the same tags, with
+the updates of the distribution packages.
+
+## A change that can break users
+
+For example a removed package or image, or a new major version of Qt or of a
+compiler:
+
+1. Tag the last commit of the current semver and push the tag:
+
+   ```bash
+   git tag v2.0.0 <last commit of 2.0.0>
+   git push origin v2.0.0
+   ```
+
+2. In the PR with the change, also change `semver` in
+   [.ci/matrix.yml][ci-matrix]: from `2.0.0` to `2.0.1`, or to `2.1.0` when
+   the master branch of OpenModelica now prepares 2.1.
+3. Merge. CI publishes the `-2.0.1` tags. An image that the change does not
+   touch is not built again: its new tag points at the digest that it already
+   has. The `-2.0.0` images do not change.
+4. Change the master branch of OpenModelica to the `-2.0.1` tags. Its
+   maintenance branches keep `-2.0.0`.
+
+## A change for an old semver
+
+When an OpenModelica maintenance branch needs a change in the images of an old
+semver, make a maintenance branch from its tag:
+
+```bash
+git checkout -b maintenance/v2.0.0 v2.0.0
+git push origin maintenance/v2.0.0
 ```
 
-| Part           | Example                  | Notes                                                                                         |
-| -------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
-| `<os>`         | `ubuntu`                 | A directory at the repo root holding `<os>/Dockerfile`.                                       |
-| `<os-version>` | `24.04`, `13`, `rolling` | Selects the version (a build-arg) within that OS.                                             |
-| `<semver>`     | `2.1.0`                  | **This repository's** version (the recipe), independent of OpenModelica. `MAJOR.MINOR.PATCH`. |
+Open the PRs against `maintenance/v2.0.0`. Each merge pushes the changed
+images as `-2.0.0`. Only `main` publishes the tags without a semver, and only
+`main` is rebuilt every week.
 
-The pair `<os>-<os-version>` must match an entry in
-[.ci/matrix.yml][ci-matrix] (you can list valid prefixes with
-`python .ci/matrix.py all`).
+## Publish again
 
-### What gets published
+Run the [build.yml](./.github/workflows/build.yml) workflow
+(`workflow_dispatch`) on the branch to publish:
 
-For git tag `v2.1.0` the publish workflows build and push:
+- **image** — empty for all images, or the base tag of one image
+  (e.g. `ubuntu-24.04`).
+- **force** (default: on) — build and push also when the published image
+  already has the recipe hash of the branch, e.g. to get updated packages.
+- **sign** (default: on) — cosign-sign on GHCR the tags whose digest changes.
 
-| Image            | Moving tag             | Immutable tag                |
-| ---------------- | ---------------------- | ---------------------------- |
-| base             | `ubuntu-24.04`         | `ubuntu-24.04-2.1.0`         |
-| add-on `cmake-4` | `ubuntu-24.04-cmake-4` | `ubuntu-24.04-cmake-4-2.1.0` |
-
-to both `ghcr.io/openmodelica/build-deps` (signed with cosign) and
-`docker.openmodelica.org/build-deps`. Add-ons are extra stages that build
-`FROM` the base stage in the same Dockerfile, so a release is internally
-consistent and shared layers come from the build cache.
-
-## Choosing the next semver
-
-Bump relative to the last release tag (`git tag --list 'v*'`):
-
-- **PATCH** (`2.1.0 → 2.1.1`) — rebuild for upstream package updates / security
-  fixes, no intended behavior change.
-- **MINOR** (`2.1.0 → 2.2.0`) — added a tool or an add-on, backward compatible.
-- **MAJOR** (`2.1.0 → 3.0.0`) — removed/renamed something consumers rely on, or
-  a base OS bump that changes the toolchain.
-
-One git tag releases **all** images at once; there is a single shared semver
-for the whole repository.
-
-## Step by step
-
-1. **Edit the Dockerfile** for the image: each OS has a single multi-stage
-   `<os>/Dockerfile` (e.g. all Ubuntu versions share `ubuntu/Dockerfile`) where
-   the base is the `full` stage and add-ons are extra stages such as `cmake-4`.
-   Its `context`/`dockerfile`/`target`/`build_args` are in
-   [.ci/matrix.yml][ci-matrix].
-
-2. **Open a PR to `main`.** [build.yml][build-yml] builds every image whose
-   recipe the PR changes (no push); the rest are already published under the
-   same hash and are skipped. Confirm your image builds. Build it locally too —
-   reuse the `context` / `dockerfile` / `target` / `build_args` from
-   `.ci/matrix.yml`:
-
-   ```bash
-   # Ubuntu base (the `full` stage):
-   docker build --pull --target full --build-arg UBUNTU_VERSION=24.04 \
-     --tag build-deps:ubuntu-24.04 ubuntu
-   # each add-on (its own --target stage, same Dockerfile):
-   docker build --pull --target cmake-4 --build-arg UBUNTU_VERSION=24.04 \
-     --tag build-deps:ubuntu-24.04-cmake-4 ubuntu
-   ```
-
-3. **Merge to `main`.**
-
-4. **Tag and push** the release from the merge commit on `main`:
-
-   ```bash
-   git checkout main && git pull
-   git tag v2.1.0
-   git push origin v2.1.0
-   ```
-
-5. **CI publishes automatically.** Pushing the tag runs the single
-   [build.yml](./.github/workflows/build.yml) pipeline, which in one run:
-   builds each image (base + add-ons) once and pushes it to GHCR (signed) and
-   Nexus, then creates/updates the GitHub Release.
-
-   An image whose recipe is already published is not rebuilt: the immutable
-   tag is added to the digest the moving tag already points at, so the release
-   is exactly the image CI has been using. Tick **force** on a
-   `workflow_dispatch` instead if you want a release built from scratch.
-
-   Watch the Actions tab; when green the new tags are live.
-
-## Re-running a publish without a new tag
-
-Use the **workflow_dispatch** trigger on
-[build.yml](./.github/workflows/build.yml):
-
-- **Leave the tag field empty** — rebuilds and re-pushes all moving tags
-  (`<os>-<version>`). Handy after a transient registry failure or to force a
-  fresh rebuild without cutting a new release.
-- **Pass a global tag** (e.g. `v2.1.0`) — re-publishes every image with both
-  the moving and the immutable tags for that version (the release step is
-  skipped).
-- **Pass a single image tag** (e.g. `ubuntu-24.04-2.1.0`) — re-publishes
-  only that one image with its moving and immutable tags.
-
-The **force** checkbox (default: on) rebuilds and re-pushes even when the
-published image already carries the current recipe hash — which is what you
-want from a manual re-publish. Unchecking it turns the dispatch into a
-catch-up run that only touches images whose recipe changed.
-
-The **sign** checkbox (default: on) controls whether the re-published
-immutable tags are cosign-signed on GHCR. It only applies when immutable tags
-are pushed (a `v<semver>` or single-image tag input); moving-tag-only
-re-publishes are never signed.
-
-## Adding a brand-new image
+## Adding a new image
 
 1. For a **new OS**, create the single multi-stage `<os>/Dockerfile` (see
-   `ubuntu/Dockerfile`). For a **new version of an existing OS**, no new
+   `apt/Dockerfile`). For a **new version of an existing OS**, no new
    Dockerfile is needed — just add a matrix entry: e.g. a new Ubuntu version
-   adds `dockerfile: ubuntu/Dockerfile`, `target: full` and
-   `build_args: { UBUNTU_VERSION: "<ver>" }`.
+   adds `dockerfile: apt/Dockerfile`, `target: full` and
+   `build_args: { DISTRO: ubuntu, VERSION: "<ver>" }`.
 2. Add the image to [.ci/matrix.yml](./.ci/matrix.yml).
-3. PR → merge → release as above with `v1.0.0`.
+3. PR → merge.
 
 ## Adding an add-on
 
@@ -141,17 +99,8 @@ FROM full AS my-addon          # `full` is the base stage
 
 Then list the stage name under the image's `addons:` in
 [.ci/matrix.yml](./.ci/matrix.yml). CI builds it with `--target my-addon` and
-publishes `…-my-addon` (moving) and `…-my-addon-<semver>` (immutable). For
-single-stage bases (Debian/Arch) add the `full`/base stage name and a `target:`
-to the entry first, or split that Dockerfile into stages the same way.
-
-## Arch / rolling snapshots
-
-Arch has no version number. The moving tag `arch-rolling` always tracks the
-latest build. For a reproducible pin, release with a date-stamped tag,
-e.g. `arch-rolling-2026.6.1` — the publish workflows match a `\d+\.\d+\.\d+`
-suffix, so use `YYYY.M.D` (without padding, e.g. `2026.6.1` not `2026.06.01`):
-SemVer 2.0.0 forbids leading zeros in numeric identifiers.
+publishes `…-my-addon-<semver>` (and `…-my-addon` from `main`). For
+single-stage bases add the `full`/base stage name and a `target:` to the entry
+first, or split that Dockerfile into stages the same way.
 
 [ci-matrix]: ./.ci/matrix.yml
-[build-yml]: ./.github/workflows/build.yml

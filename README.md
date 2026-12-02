@@ -1,6 +1,6 @@
 # OpenModelica build-deps Docker Images
 
-[![Build, Release & Publish][badge-build-img]][workflow-build]
+[![Build & Publish][badge-build-img]][workflow-build]
 
 The Docker images used to build and deploy
 [OpenModelica][openmodelica] with
@@ -61,17 +61,17 @@ matrix entry).
 One image repository per registry; OS, version and variant are encoded in the
 **tag**:
 
-| Tag                           | Mutable?  | Meaning                                               |
-| ----------------------------- | --------- | ----------------------------------------------------- |
-| `ubuntu-24.04`                | moving    | Latest base image for Ubuntu 24.04                    |
-| `ubuntu-24.04-2.1.0`          | immutable | Pinned base, synthesized from git tag `v2.1.0`        |
-| `ubuntu-24.04-cmake-4`        | moving    | Latest CMake 4 add-on on the 24.04 base               |
-| `ubuntu-24.04-cmake-4-2.1.0`  | immutable | Pinned add-on, synthesized from git tag `v2.1.0`      |
+| Tag                           | Meaning                                                |
+| ----------------------------- | ------------------------------------------------------ |
+| `ubuntu-24.04-2.0.0`          | Base image for Ubuntu 24.04, semver 2.0.0              |
+| `ubuntu-24.04-cmake-4-2.0.0`  | CMake 4 add-on on the 24.04 base, semver 2.0.0         |
+| `ubuntu-24.04`                | Base image of `main`, whatever its semver              |
+| `ubuntu-24.04-cmake-4`        | CMake 4 add-on of `main`, whatever its semver          |
 
-Releasing is done by pushing a single repo-wide git tag `v<MAJOR>.<MINOR>.<PATCH>`
-(e.g. `v2.1.0`). CI synthesizes the per-image immutable Docker tags from it and
-publishes all images in one run. Day-to-day CI uses the **moving** tag; when an
-OpenModelica release needs a frozen environment it pins the **immutable** tag.
+The semver is the `semver` in [.ci/matrix.yml][matrix-yml] of the branch that
+CI builds. `MAJOR.MINOR` is the next OpenModelica release and `PATCH` counts
+the changes that can break a user of the images, so OpenModelica pins the tags
+with a semver. See [RELEASING.md][releasing-md].
 
 ### Currently provided images
 
@@ -165,30 +165,25 @@ docker build --pull --no-cache \
 
 ## CI workflow
 
-A single workflow, [build.yml][workflow-build-file], runs the whole pipeline so
-that a release it creates can publish in the **same** run (a release created
-with `GITHUB_TOKEN` cannot trigger a separate workflow):
+A single workflow, [build.yml][workflow-build-file], runs the whole pipeline:
 
 ```text
 pull request  discover ─▶ build (changed images only, no push)
-push main     discover ─▶ publish ─▶ cleanup
-push tag      discover ─▶ publish ─▶ release
+push          discover ─▶ publish ─▶ cleanup
 ```
+
+Pull requests and pushes to `main` and to `maintenance/*` branches run it. Git
+tags do not.
 
 - **build** — on a pull request, builds the base + add-ons whose recipe the PR
   changed (no push). Unchanged images cost one registry lookup.
 - **publish** — builds each image **once** and pushes it to GHCR and Nexus
-  from that single build, so both registries share a digest. Moving tags
-  (`<os>-<version>`) are updated on every push to `main`, the weekly schedule,
-  and `workflow_dispatch`. Immutable tags (`<os>-<version>-<semver>`) are
-  pushed on a release tag, and can also be republished via
-  `workflow_dispatch` when a global `v<semver>` is supplied.
-  On GHCR the immutable tags are **cosign-signed** — only on releases (and
-  optionally on `workflow_dispatch` re-publishes of a release); the moving tag
-  of a released image points at the same digest, so it verifies with the same
-  signature.
-- **release** — on a repo-wide release tag, creates/updates the GitHub Release
-  once every image has been published.
+  from that single build, so both registries share a digest. It runs on every
+  push, on the weekly schedule of `main` and on `workflow_dispatch`, and
+  pushes the tags with the semver of the branch; on `main` also the tags
+  without a semver. On GHCR the tags with a semver are **cosign-signed**
+  whenever their digest changes; the tag without a semver points at the same
+  digest, so it verifies with the same signature.
 
 ### Only building what changed
 
@@ -206,7 +201,7 @@ the target's stage closure — everything reachable from it through `FROM` and
 `--from=` — so editing one stage rebuilds that stage and its descendants, not
 every image the Dockerfile serves.
 
-Within a run no image is built more than once: a push to `main` skips the
+Within a run no image is built more than once: a push skips the
 `build` job (the pull request already proved the build) and goes straight to
 `publish`, which pushes to both registries from a single `docker buildx
 build`.
@@ -218,11 +213,10 @@ would re-run the base's `apt-get upgrade` and could end up on a different
 package set than the base image it extends. The recipe hash still covers the
 parent's instructions, so a change to the base rebuilds every add-on.
 
-A **release** of an image whose recipe is already published is not rebuilt
-either: its immutable tag is added to the digest that the moving tag already
-points at (`docker buildx imagetools create --prefer-index=false`, a
-digest-preserving carbon copy). The release is then exactly the image CI has
-been using, and one cosign signature still covers both tags.
+After a change of the semver on `main`, an image whose recipe did not change is
+not rebuilt either: its new tag is added to the digest that the tag without a
+semver already points at (`docker buildx imagetools create
+--prefer-index=false`, a digest-preserving carbon copy).
 
 The hash cannot see upstream changes (a new `ubuntu:24.04` base image, updated
 distro packages), so two triggers ignore it and rebuild unconditionally: the
@@ -235,17 +229,17 @@ rebuilding it blindly would paper over a broken registry.
 
 A second workflow, [cleanup.yml](./.github/workflows/cleanup.yml), deletes
 stale versions of the GHCR package: untagged digests left behind by re-pushed
-moving tags and orphaned cosign `sha256-*` signature tags whose image is gone.
+tags and orphaned cosign `sha256-*` signature tags whose image is gone.
 It keeps all tagged images, anything still referenced by them, and signatures
 of existing images. It runs automatically after every successful GHCR publish
 and can also be triggered manually, where it defaults to a dry run — inspect
 the log, then re-run it with `dry-run` unchecked. Note that superseded digests
-are pruned right after each publish, so pulling a moving tag's previous image
-by digest is not supported.
+are pruned right after each publish, so pulling a tag's previous image by
+digest is not supported.
 
-## Releasing a new image version
+## Versions and maintenance branches
 
-See **[RELEASING.md][releasing-md]** for the step-by-step process.
+See **[RELEASING.md][releasing-md]** for when and how to change the semver.
 
 ## License
 
