@@ -288,6 +288,9 @@ FROM base AS full
 #   - INTEL_OCL_PKGS   : Intel OpenCL ICD; empty for Debian 13 (not in Trixie).
 #                        ocl-icd-opencl-dev + pocl-opencl-icd in COMMON_PKGS
 #                        still provide the ICD loader and a CPU runtime.
+#   - CLANG_RT_PKGS    : the compiler-rt libraries of the default clang, e.g.
+#                        the profile runtime that `clang --coverage` links.
+#                        Ubuntu 22.04 has no libclang-rt-dev.
 #   - UBUNTU_PKGS      : packaging tools, installed on Ubuntu only: rpm (which
 #                        is what ships /usr/bin/rpmbuild here -- Debian and
 #                        Ubuntu do not split out an rpm-build package), plus
@@ -389,6 +392,7 @@ ARG QT_PKGS="\
     qt6-shadertools-dev \
     qtwebengine5-dev"
 ARG INTEL_OCL_PKGS="intel-opencl-icd"
+ARG CLANG_RT_PKGS="libclang-rt-dev"
 ARG UBUNTU_PKGS="\
     lintian \
     rpm \
@@ -405,7 +409,11 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
        ubuntu) extra="${UBUNTU_PKGS}" ;; \
        *)      extra="" ;; \
      esac \
-  && apt-get install -qy ${COMMON_PKGS} ${qt} ${INTEL_OCL_PKGS} ${extra} \
+  && case "${ID}:${VERSION_ID}" in \
+       ubuntu:22.04) clang_rt="" ;; \
+       *)            clang_rt="${CLANG_RT_PKGS}" ;; \
+     esac \
+  && apt-get install -qy ${COMMON_PKGS} ${qt} ${INTEL_OCL_PKGS} ${extra} ${clang_rt} \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
