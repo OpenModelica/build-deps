@@ -10,8 +10,11 @@
 # rebuild everything.
 #
 # Sourcing this file gives access to the variables of one image, resolved
-# from a tag by `resolve_image`: context, dockerfile, target, build_args,
-# addons, base_tag and semver.
+# from its base tag by `resolve_image`: context, dockerfile, target,
+# build_args, addons, base_tag and semver.
+#
+# Every image is published as <tag>-<semver>, with the semver of matrix.yml.
+# With MOVING_TAGS=true (main) it is also published as <tag>, its alias.
 
 # shellcheck disable=SC2154 # the image variables are assigned by resolve_image
 
@@ -19,7 +22,7 @@ HASH_LABEL="org.openmodelica.build-deps.hash"
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Resolve a moving or immutable tag to the image it belongs to.
+# Resolve a base tag to the image it belongs to.
 resolve_image() {
   eval "$(python3 "${LIB_DIR}/matrix.py" image "$1")"
 }
@@ -40,15 +43,17 @@ context_hash() {
   } | sha256sum | cut -c1-16
 }
 
-# Every image this tag publishes, as `stage|moving tag|immutable tag` lines:
-# the base image first, then one per add-on. The immutable field is empty
-# unless the tag carried a semver.
+# Every image this checkout publishes, as `stage|tag|alias` lines: the base
+# image first, then one per add-on. The alias is empty unless MOVING_TAGS=true.
 image_stage_tags() {
-  printf '%s|%s|%s\n' "${target}" "${base_tag}" "${semver:+${base_tag}-${semver}}"
-  local addon
+  local alias="" addon
+  if [ "${MOVING_TAGS:-false}" = "true" ]; then
+    alias="${base_tag}"
+  fi
+  printf '%s|%s|%s\n' "${target}" "${base_tag}-${semver}" "${alias}"
   for addon in ${addons}; do
-    printf '%s|%s|%s\n' "${addon}" "${base_tag}-${addon}" \
-      "${semver:+${base_tag}-${addon}-${semver}}"
+    printf '%s|%s|%s\n' "${addon}" "${base_tag}-${addon}-${semver}" \
+      "${alias:+${alias}-${addon}}"
   done
 }
 
@@ -125,13 +130,13 @@ registry_digest() {
   return 2
 }
 
-# Moving tag one stage is published under, empty when the stage is not an image
-# of its own (an intermediate stage such as `base`, `venv` or `rustdeps`).
-stage_moving_tag() {
-  local want="$1" stage moving immutable
-  while IFS='|' read -r stage moving immutable; do
+# `tag|alias` of one stage, empty when the stage is not an image of its own (an
+# intermediate stage such as `base`, `venv` or `rustdeps`).
+stage_tags() {
+  local want="$1" stage tag alias
+  while IFS='|' read -r stage tag alias; do
     if [ "${stage}" = "${want}" ]; then
-      printf '%s\n' "${moving}"
+      printf '%s|%s\n' "${tag}" "${alias}"
       return 0
     fi
   done < <(image_stage_tags)
@@ -150,13 +155,18 @@ stage_moving_tag() {
 # the base image first and then the add-ons in matrix.yml order, so an add-on
 # whose parent is another add-on has to come after it there.
 parent_context_args() {
-  local stage="$1" parent parent_tag registry digest rc=0
+  local stage="$1" parent tags parent_tag parent_alias registry digest rc=0
   parent=$(python3 "${LIB_DIR}/matrix.py" parent "${dockerfile}" "${stage}")
   [ -n "${parent}" ] || return 0
-  parent_tag=$(stage_moving_tag "${parent}")
-  [ -n "${parent_tag}" ] || return 0
+  tags=$(stage_tags "${parent}")
+  [ -n "${tags}" ] || return 0
+  IFS='|' read -r parent_tag parent_alias <<<"${tags}"
   registry=${REGISTRIES%% *}
   digest=$(registry_digest "${registry}:${parent_tag}") || rc=$?
+  if [ "${rc}" -eq 0 ] && [ -z "${digest}" ] && [ -n "${parent_alias}" ]; then
+    parent_tag="${parent_alias}"
+    digest=$(registry_digest "${registry}:${parent_tag}") || rc=$?
+  fi
   if [ "${rc}" -ne 0 ]; then
     exit 1
   fi
@@ -169,14 +179,20 @@ parent_context_args() {
   printf '%s\n' "--build-context" "${parent}=docker-image://${registry}@${digest}"
 }
 
-# True when one stage has work to do: a tag it would be pushed under is
-# missing or was built from a different recipe.
-stage_needs_build() {
-  local stage="$1" moving="$2" immutable="$3" want
+# True when the tag of one stage, and its alias if it has one, carry the recipe
+# hash of this checkout: publishing it would change nothing.
+stage_current() {
+  local stage="$1" tag="$2" alias="$3" want
   want=$(context_hash "${stage}")
-  tag_current "${want}" "${moving}" || return 0
-  if [ -n "${immutable}" ]; then
-    tag_current "${want}" "${immutable}" || return 0
-  fi
-  return 1
+  tag_current "${want}" "${tag}" || return 1
+  [ -z "${alias}" ] || tag_current "${want}" "${alias}"
+}
+
+# True when the tag of one stage, or else its alias, carries the recipe hash of
+# this checkout: an image of this recipe exists and need not be built.
+stage_published() {
+  local stage="$1" tag="$2" alias="$3" want
+  want=$(context_hash "${stage}")
+  tag_current "${want}" "${tag}" && return 0
+  [ -n "${alias}" ] && tag_current "${want}" "${alias}"
 }

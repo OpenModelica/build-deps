@@ -18,14 +18,14 @@
 # the base is the `full` stage and add-ons such as `cmake-4` are extra stages.
 #
 # Tag grammar (see README.md):
-#   base  moving    : <os>-<version>                     e.g. ubuntu-24.04
-#   base  immutable : <os>-<version>-<semver>            e.g. ubuntu-24.04-2.1.0
-#   addon moving    : <os>-<version>-<addon>             e.g. ubuntu-24.04-cmake-4
-#   addon immutable : <os>-<version>-<addon>-<semver>    e.g. ubuntu-24.04-cmake-4-2.1.0
+#   base   : <os>-<version>-<semver>            e.g. ubuntu-24.04-2.0.0
+#   add-on : <os>-<version>-<addon>-<semver>    e.g. ubuntu-24.04-cmake-4-2.0.0
+# A push to main also publishes each image without the -<semver> suffix.
 #
-# <semver> is THIS repository's version (the recipe), independent of the
-# OpenModelica version. Pushing the git tag `<os>-<version>-<semver>` releases
-# the base image and all of its add-ons (see RELEASING.md).
+# <semver> is the version of the images on this branch: MAJOR.MINOR is the
+# next OpenModelica release, PATCH counts the changes that can break a user of
+# the images (see RELEASING.md).
+semver: 2.0.0
 
 images:
   # Ubuntu and Debian share apt/Dockerfile; only DISTRO and VERSION differ.
