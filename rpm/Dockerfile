@@ -18,6 +18,8 @@
 #   base     OpenModelica build dependencies only
 #   venv     Python virtualenv at /opt/venv, built in isolation and copied later
 #   full     the published BASE image: base + common tooling + python venv
+#   nightly-cli  EL 8 only, not FROM base: what the command-line tools of the
+#            Linux nightly need, for the almalinux-8 image
 #
 # Build the base image (the `full` target):
 #   docker build --target full --build-arg DISTRO=almalinux --build-arg VERSION=10 \
@@ -26,6 +28,8 @@
 #     --tag build-deps:almalinux-9 rpm
 #   docker build --target full --build-arg DISTRO=fedora --build-arg VERSION=44 \
 #     --tag build-deps:fedora-44 rpm
+#   docker build --target nightly-cli --build-arg DISTRO=almalinux --build-arg VERSION=8 \
+#     --tag build-deps:almalinux-8 rpm
 #
 # RHEL: the public AlmaLinux images are bug-for-bug EL rebuilds, so the
 # same recipe applies to a RHEL/UBI base — pass DISTRO/VERSION for a RHEL base
@@ -281,3 +285,96 @@ RUN dnf install -y openssl-devel pkgconfig \
   && chmod ugo+rwx -R /usr/local/rustup /usr/local/cargo \
   && dnf clean all \
   && rm -rf /var/cache/dnf
+
+# ── nightly-cli: the command-line tools of the Linux nightly on EL 8 ──────────
+# The Rust nightly builds and packages its x86-64 command-line tools here, so
+# that they run on glibc 2.28 (EL 8) and newer. The GUI clients need Qt 6.11,
+# thus glibc 2.34, and build elsewhere. Not FROM base: no Qt, Java, clang,
+# documentation tools or Python venv, only what the CLI build and
+# linux-packages.py use.
+#
+# EL 8's gcc 8.5 is too old, so gcc-toolset-11 comes first on the PATH. It
+# links the newer parts of libstdc++ statically, so the binaries need only the
+# system libstdc++.
+#
+# The Rust toolchain is the nightly of OpenModelica's rust-toolchain.toml, with
+# its components and targets: rustup installs the missing ones in each new
+# container. RUST_NIGHTLY must match its channel. openssl-devel and pkgconfig
+# are for sccache's openssl-sys dependency.
+FROM ${DISTRO}:${VERSION} AS nightly-cli
+LABEL org.opencontainers.image.vendor="OpenModelica" \
+      org.opencontainers.image.description="OpenModelica build-deps for the command-line tools of the Linux nightly" \
+      org.opencontainers.image.source="https://github.com/OpenModelica/build-deps" \
+      org.opencontainers.image.license="MIT"
+ENV SHELL=/bin/bash \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+ARG NIGHTLY_CLI_PKGS="\
+    autoconf2.7x \
+    automake \
+    binutils \
+    bison \
+    boost-devel \
+    cmake \
+    diffutils \
+    dpkg \
+    expat-devel \
+    file \
+    flex \
+    gcc-toolset-11-gcc \
+    gcc-toolset-11-gcc-c++ \
+    gcc-toolset-11-gcc-gfortran \
+    gettext \
+    git \
+    hdf5-devel \
+    lapack-devel \
+    libffi-devel \
+    libtool \
+    libuuid-devel \
+    make \
+    minizip1.2-devel \
+    ocl-icd-devel \
+    opencl-headers \
+    openssl-devel \
+    patch \
+    patchelf \
+    pkgconfig \
+    python3.12 \
+    readline-devel \
+    rpm-build \
+    tar \
+    unzip \
+    uuid-devel \
+    which \
+    xz \
+    zlib-devel"
+RUN dnf install -y dnf-plugins-core epel-release \
+  && dnf config-manager --set-enabled powertools \
+  && dnf -y upgrade \
+  && dnf install -y ${NIGHTLY_CLI_PKGS} \
+  && for t in autoconf autoreconf autoheader autom4te; do \
+       ln -sf "$(command -v ${t}27)" /usr/local/bin/${t}; \
+     done \
+  && dnf clean all \
+  && rm -rf /var/cache/dnf
+ENV PATH=/opt/rh/gcc-toolset-11/root/usr/bin:$PATH
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+  CARGO_HOME=/usr/local/cargo \
+  PATH=/usr/local/cargo/bin:$PATH
+ARG RUST_NIGHTLY=nightly-2026-05-31
+ARG SCCACHE_VERSION
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+     | sh -s -- -y --no-modify-path --profile minimal --default-toolchain ${RUST_NIGHTLY} \
+       --component rustc-codegen-cranelift-preview --component clippy \
+       --component rustfmt --component rust-src \
+       --target wasm32-unknown-unknown --target wasm32-wasip1 \
+  && cargo install sccache --locked --version "${SCCACHE_VERSION}" \
+  && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git" \
+  && chmod ugo+rwx -R /usr/local/rustup /usr/local/cargo
+
+# CI mounts fresh named volumes under /cache; Docker seeds an empty volume with
+# the mount point's image permissions, so create them world-writable for the
+# non-root Jenkins uid.
+RUN mkdir -p /cache/sccache /cache/thirdparty \
+  && chmod -R 0777 /cache

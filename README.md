@@ -77,16 +77,21 @@ with a semver. See [RELEASING.md][releasing-md].
 
 | OS / version            | Base tag        | Add-ons                           | Dockerfile       |
 | ----------------------- | --------------- | --------------------------------- | ---------------- |
-| Ubuntu 26.04 (Resolute) | `ubuntu-26.04`  | `rust`, `rust-qt-wasm`, `rust-qt-win-x86_64`, `rust-qt-win-aarch64`, `rust-qt-mac`, `debug`, `omsimulator` | `apt/Dockerfile` |
+| Ubuntu 26.04 (Resolute) | `ubuntu-26.04`  | `rust`, `rust-emscripten`, `debug`, `omsimulator` | `apt/Dockerfile` |
 | Ubuntu 24.04 (Noble)    | `ubuntu-24.04`  | `cmake-4`, `debug`, `omsimulator` | `apt/Dockerfile` |
-| Ubuntu 22.04 (Jammy)    | `ubuntu-22.04`  | `debug`, `newer-qt`, `qt-aarch64-linux`, `omsimulator` | `apt/Dockerfile` |
+| Ubuntu 22.04 (Jammy)    | `ubuntu-22.04`  | `debug`, `rust-nightly`, `qt-aarch64-linux`, `omsimulator` | `apt/Dockerfile` |
 | Debian 13 (Trixie)      | `debian-13`     | `cmake-4`, `debug`                | `apt/Dockerfile` |
 | Debian 12 (Bookworm)    | `debian-12`     | `cmake-4`, `debug`                | `apt/Dockerfile` |
 | Alpine 3.24             | `alpine-3.24`   | `omsimulator`                     | `apk/Dockerfile` |
 | AlmaLinux 10            | `almalinux-10`  | –                                 | `rpm/Dockerfile` |
 | AlmaLinux 9             | `almalinux-9`   | –                                 | `rpm/Dockerfile` |
+| AlmaLinux 8             | `almalinux-8`   | –                                 | `rpm/Dockerfile` |
 | Fedora 44               | `fedora-44`     | –                                 | `rpm/Dockerfile` |
 | Fedora 43               | `fedora-43`     | –                                 | `rpm/Dockerfile` |
+
+`almalinux-8` has only what the command-line tools of the Linux nightly need.
+No image has the aqt Qt kits of OpenModelica: the Jenkins agents keep them in
+`/var/lib/jenkins/Qt`, see "Qt kits" in [apt/Dockerfile](apt/Dockerfile).
 
 ## Build locally
 
