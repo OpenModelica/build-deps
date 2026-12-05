@@ -10,14 +10,13 @@
 #   full     the published BASE image: base + User's Guide toolchain + Qt + python
 #   cmake-4  ADD-ON: full + CMake 4 from the official Kitware release
 #   debug    ADD-ON: full + GDB, Valgrind, and other debugging tools
-#   newer-qt ADD-ON: full + the aqt host Qt kit, and nothing else
-#   qt-aarch64-linux ADD-ON: newer-qt + an aarch64 Linux cross toolchain
-#   rust     ADD-ON: full + Rust toolchain + host Qt kit (Ubuntu only)
-#   rust-qt-wasm        ADD-ON: rust + Emscripten + Qt for WebAssembly
-#   rust-qt-win-x86_64  ADD-ON: rust + Qt for x86_64-pc-windows-msvc
-#   rust-qt-win-aarch64 ADD-ON: rust + Qt for aarch64-pc-windows-msvc
-#   rust-qt-mac         ADD-ON: rust + Qt for macOS (universal, both arches)
+#   rust-nightly ADD-ON: full + the Rust nightly of OpenModelica
+#   rust-nightly-aarch64 ADD-ON: rust-nightly + an aarch64 Linux cross toolchain
+#   rust     ADD-ON: full + Rust toolchains + cross toolchains (Ubuntu only)
+#   rust-emscripten ADD-ON: rust + Emscripten
 #   omsimulator ADD-ON: full + X11 dev libs for the OMSimulator build
+#
+# No image has an aqt Qt kit: see "Qt kits" below.
 #
 # Build the base image (the `full` target):
 #   docker build --target full --build-arg DISTRO=ubuntu --build-arg VERSION=26.04 \
@@ -35,15 +34,6 @@ ARG DISTRO=ubuntu
 ARG VERSION=26.04
 # Re-declare these with a bare `ARG <name>` in a stage to use them there; only a
 # global default reaches a stage that way, never a parent stage's.
-ARG QT_VERSION=6.11.2
-# The desktop kits take the same modules; the wasm one has its own list. No
-# qtpdf: nothing asks for a Pdf component (the QPdfWriter uses are QtGui), and
-# it does not resolve for win64_msvc2022_arm64_cross_compiled.
-# qt5compat is Core5Compat and qtwebengine the Documentation view, both
-# find_package(... REQUIRED); qtwebsockets is what qthttpserver needs to
-# resolve, as the distro package set already reflects. qtquicktimeline is what
-# Quick3D's AssetUtils library links.
-ARG QT_DESKTOP_MODULES="qt5compat qtwebchannel qtwebengine qtwebsockets qtpositioning qthttpserver qtquick3d qtquicktimeline qtshadertools"
 # A new sccache changes cache keys, so every image moves to it at once.
 # rpm/Dockerfile has the same version.
 ARG SCCACHE_VERSION=0.20.1
@@ -198,7 +188,7 @@ RUN curl https://sh.rustup.rs | bash -s -- -y \
            "${CARGO_TARGET_DIR:-/nonexistent}" && \
     mkdir -p "$CARGO_HOME/registry" && chmod ugo+rwx -R /opt/rust /opt/cargo-xwin
 
-# ── emsdk: Emscripten, for the Qt-for-WebAssembly add-on ─────────────────────
+# ── emsdk: Emscripten, for the rust-emscripten add-on ─────────────────────────
 # Each Qt minor targets one Emscripten version; 6.11.x wants 4.0.7, as 6.10.x
 # did. Ubuntu has 3.1.69.
 FROM base AS emsdk
@@ -210,59 +200,77 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
   && ./emsdk activate 4.0.7 \
   && rm -rf /var/lib/apt/lists/*
 
-# ── qt-*: one Qt kit per stage, each copied into its own add-on ───────────────
-# Only the host kit belongs in `rust`; a cross kit is 1-2 GB that a stage
-# building for another target has no use for.
-FROM base AS qtdeps
-# Released aqtinstall is 3.3.0, which cannot fetch the Updates.xml checksum from
-# download.qt.io and so does not see the Qt 6.11 Windows kits at all. Swappable
-# for aqtinstall>=3.4.0 once that releases.
-ARG AQTINSTALL="aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@16db45a70b5905ad596941b223469bc86a56901e"
-# Two jammy-only problems, both from its python being from 2022, and the probe
-# is what keeps the fix off every other distro. pip 22.0.2 predates
-# --break-system-packages (pip 23.0) and rejects it outright, and nothing on
-# jammy is marked externally-managed to need it. Its setuptools 59.6 then leaks
-# into pip's build isolation, where setuptools_scm fails the aqtinstall sdist
-# with "AttributeError: ignore_egg_info_in_manifest", so pip and setuptools are
-# brought up to date first -- which also makes the flag available below.
-# Upgrading pip is jammy-only on purpose: where the distro ships a modern pip it
-# has no RECORD file, and `pip install --upgrade pip` fails trying to uninstall it.
-RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
-  && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates git \
-  && if ! python3 -m pip install --help | grep -q -- --break-system-packages; then \
-       python3 -m pip install --no-cache-dir --upgrade pip setuptools; \
-     fi \
-  && python3 -m pip install --no-cache-dir --break-system-packages "${AQTINSTALL}" \
-  && rm -rf /var/lib/apt/lists/*
-
-FROM qtdeps AS qt-host
-ARG QT_VERSION
-ARG QT_DESKTOP_MODULES
-RUN aqt install-qt linux desktop ${QT_VERSION} linux_gcc_64 -m ${QT_DESKTOP_MODULES} -O /opt/Qt
-
-FROM qtdeps AS qt-wasm
-ARG QT_VERSION
-RUN aqt install-qt all_os wasm ${QT_VERSION} wasm_singlethread -m qt5compat qtquick3d qtshadertools -O /opt/Qt \
-  && chmod +x /opt/Qt/${QT_VERSION}/wasm_singlethread/bin/qt-cmake \
-              /opt/Qt/${QT_VERSION}/wasm_singlethread/bin/qt-cmake-create \
-              /opt/Qt/${QT_VERSION}/wasm_singlethread/bin/qt-configure-module
-
-FROM qtdeps AS qt-win-x86_64
-ARG QT_VERSION
-ARG QT_DESKTOP_MODULES
-RUN aqt install-qt windows desktop ${QT_VERSION} win64_msvc2022_64 -m ${QT_DESKTOP_MODULES} -O /opt/Qt
-
-FROM qtdeps AS qt-win-aarch64
-ARG QT_VERSION
-ARG QT_DESKTOP_MODULES
-RUN aqt install-qt windows desktop ${QT_VERSION} win64_msvc2022_arm64_cross_compiled -m ${QT_DESKTOP_MODULES} -O /opt/Qt
-
-# Qt ships one macOS desktop kit, and it is universal (x86_64 + arm64), so both
-# macOS targets use this one image.
-FROM qtdeps AS qt-mac
-ARG QT_VERSION
-ARG QT_DESKTOP_MODULES
-RUN aqt install-qt mac desktop ${QT_VERSION} clang_64 -m ${QT_DESKTOP_MODULES} -O /opt/Qt
+# ── Qt kits: in no image ──────────────────────────────────────────────────────
+# A kit is 1-2 GB and cannot be a layer that the images share. The kits are in
+# /mnt/Qt on openmodelica.org, in the <version>/<kit> layout of aqt: the
+# maintenance job of apt-build installs them there (qt-kits.sh, which has the
+# list of kits) and syncs the directory to /var/lib/jenkins/Qt on each agent,
+# and the OpenModelica stages mount it read-only at /opt/Qt. .CI/common.groovy
+# of OpenModelica selects the version (qtVersion()).
+#
+# What follows is what installed the kits into the images, kept as the
+# documentation of what to install. A developer uses the same aqt commands.
+#
+# ARG QT_VERSION=6.11.2
+# # The desktop kits take the same modules; the wasm one has its own list. No
+# # qtpdf: nothing asks for a Pdf component (the QPdfWriter uses are QtGui), and
+# # it does not resolve for win64_msvc2022_arm64_cross_compiled.
+# # qt5compat is Core5Compat and qtwebengine the Documentation view, both
+# # find_package(... REQUIRED); qtwebsockets is what qthttpserver needs to
+# # resolve, as the distro package set already reflects. qtquicktimeline is what
+# # Quick3D's AssetUtils library links.
+# ARG QT_DESKTOP_MODULES="qt5compat qtwebchannel qtwebengine qtwebsockets qtpositioning qthttpserver qtquick3d qtquicktimeline qtshadertools"
+#
+# FROM base AS qtdeps
+# # Released aqtinstall is 3.3.0, which cannot fetch the Updates.xml checksum from
+# # download.qt.io and so does not see the Qt 6.11 Windows kits at all. Swappable
+# # for aqtinstall>=3.4.0 once that releases.
+# ARG AQTINSTALL="aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@16db45a70b5905ad596941b223469bc86a56901e"
+# # Two jammy-only problems, both from its python being from 2022, and the probe
+# # is what keeps the fix off every other distro. pip 22.0.2 predates
+# # --break-system-packages (pip 23.0) and rejects it outright, and nothing on
+# # jammy is marked externally-managed to need it. Its setuptools 59.6 then leaks
+# # into pip's build isolation, where setuptools_scm fails the aqtinstall sdist
+# # with "AttributeError: ignore_egg_info_in_manifest", so pip and setuptools are
+# # brought up to date first -- which also makes the flag available below.
+# # Upgrading pip is jammy-only on purpose: where the distro ships a modern pip it
+# # has no RECORD file, and `pip install --upgrade pip` fails trying to uninstall it.
+# RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
+#   && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates git \
+#   && if ! python3 -m pip install --help | grep -q -- --break-system-packages; then \
+#        python3 -m pip install --no-cache-dir --upgrade pip setuptools; \
+#      fi \
+#   && python3 -m pip install --no-cache-dir --break-system-packages "${AQTINSTALL}" \
+#   && rm -rf /var/lib/apt/lists/*
+#
+# FROM qtdeps AS qt-host
+# ARG QT_VERSION
+# ARG QT_DESKTOP_MODULES
+# RUN aqt install-qt linux desktop ${QT_VERSION} linux_gcc_64 -m ${QT_DESKTOP_MODULES} -O /opt/Qt
+#
+# FROM qtdeps AS qt-wasm
+# ARG QT_VERSION
+# RUN aqt install-qt all_os wasm ${QT_VERSION} wasm_singlethread -m qt5compat qtquick3d qtshadertools -O /opt/Qt \
+#   && chmod +x /opt/Qt/${QT_VERSION}/wasm_singlethread/bin/qt-cmake \
+#               /opt/Qt/${QT_VERSION}/wasm_singlethread/bin/qt-cmake-create \
+#               /opt/Qt/${QT_VERSION}/wasm_singlethread/bin/qt-configure-module
+#
+# FROM qtdeps AS qt-win-x86_64
+# ARG QT_VERSION
+# ARG QT_DESKTOP_MODULES
+# RUN aqt install-qt windows desktop ${QT_VERSION} win64_msvc2022_64 -m ${QT_DESKTOP_MODULES} -O /opt/Qt
+#
+# FROM qtdeps AS qt-win-aarch64
+# ARG QT_VERSION
+# ARG QT_DESKTOP_MODULES
+# RUN aqt install-qt windows desktop ${QT_VERSION} win64_msvc2022_arm64_cross_compiled -m ${QT_DESKTOP_MODULES} -O /opt/Qt
+#
+# # Qt ships one macOS desktop kit, and it is universal (x86_64 + arm64), so both
+# # macOS targets use it.
+# FROM qtdeps AS qt-mac
+# ARG QT_VERSION
+# ARG QT_DESKTOP_MODULES
+# RUN aqt install-qt mac desktop ${QT_VERSION} clang_64 -m ${QT_DESKTOP_MODULES} -O /opt/Qt
 
 # ── full: the published base image ────────────────────────────────────────────
 #   - tools to build the User's Guide (common to all versions)
@@ -468,26 +476,23 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
-# ── newer-qt add-on: full + the aqt host Qt kit ───────────────────────────────
-# Qt's own binaries need glibc 2.34, so 22.04 is the oldest base anything linking
-# Qt 6.11 can use. This is where the Rust nightly's linux64 stages run.
+# ── rust-nightly add-on: full + the Rust nightly of OpenModelica ──────────────
+# Where the linux64 stages of the Rust nightly run. Not FROM rust: `full` has
+# rustup and sccache already, and the nightly hands the wasm artifacts over
+# prebuilt, so none of the cross toolchains earn their size.
 #
-# Not FROM rust: `full` has rustup and sccache already, and the nightly hands the
-# wasm artifacts over prebuilt, so none of the cross toolchains earn their size.
-# The distro's Qt 6.2.4 stays installed; CMAKE_PREFIX_PATH picks between them.
+# The toolchain has the components and targets of OpenModelica's
+# rust-toolchain.toml, as rustup installs the missing ones in each new
+# container. RUST_NIGHTLY must match its channel. Only the new toolchain is made
+# writable: a recursive chmod of /usr/local/rustup copies the stable toolchain
+# of `full` into the layer.
 #
-# patchelf deploys the kit into an install tree (.CI/scripts/linux-deploy.sh);
+# patchelf deploys the Qt kit into an install tree (.CI/scripts/linux-deploy.sh);
 # Qt ships no linuxdeployqt. libxcb-cursor0 is here to be deployed, not used: the
 # xcb plugin has loaded it by name since Qt 6.5, so no import table names it.
-#
-# RUST_NIGHTLY must match the OpenModelica workspace's rust-toolchain.toml.
-# Pre-installed so a build does not download a toolchain per container.
-FROM full AS newer-qt
-LABEL org.opencontainers.image.description="OpenModelica build-deps with a newer Qt than the distribution's"
-ARG QT_VERSION
+FROM full AS rust-nightly
+LABEL org.opencontainers.image.description="OpenModelica build-deps with the Rust nightly of OpenModelica"
 ARG RUST_NIGHTLY=nightly-2026-05-31
-ENV QT_HOST_PATH=/opt/Qt/${QT_VERSION}/gcc_64
-COPY --from=qt-host /opt/Qt /opt/Qt
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
   && apt-get install -qy --no-install-recommends patchelf libxcb-cursor0 \
   && apt-get clean \
@@ -496,41 +501,30 @@ RUN rustup toolchain install ${RUST_NIGHTLY} --profile minimal \
       --component rustc-codegen-cranelift-preview --component clippy \
       --component rustfmt --component rust-src \
       --target wasm32-unknown-unknown --target wasm32-wasip1 \
-  && chmod ugo+rwx -R /usr/local/rustup
+  && chmod -R ugo+rwX "$RUSTUP_HOME"/toolchains/${RUST_NIGHTLY}-* "$RUSTUP_HOME"/update-hashes
 
-# ── qt-aarch64-linux add-on: an aarch64 Linux cross toolchain and Qt ──────────
+# ── rust-nightly-aarch64 add-on: an aarch64 Linux cross toolchain ────────────
 # Ubuntu only: the arm64 packages come from ports.ubuntu.com. Cross-compiles the
-# aarch64 distribution on an x86-64 agent.
-#
-# The target Qt is jammy's own 6.2.4, not the 6.11.2 every other platform ships:
-# Qt builds every ARM64 Linux kit on Ubuntu 24.04, needing GLIBC_2.38 and
-# GLIBCXX_3.4.32 where jammy has 2.35 and 3.4.30. QT_HOST_PATH is /usr, `full`'s
-# amd64 Qt6 being the same 6.2.4 -- which is what cross-building Qt needs.
-#
-# FROM newer-qt leaves its x86-64 kit here unused (~3 GB); with the distro Qt
-# this could equally be FROM full.
+# aarch64 command-line tools on an x86-64 agent. No GUI: Qt has no ARM64 Linux
+# kit below GLIBC_2.38 (Ubuntu 24.04).
 #
 # Unlike the Windows and macOS targets this cross has a real gfortran, so nothing
 # has to give up MOO or the optimization module.
 #
 # The rustc target goes in for both toolchains the tree uses: OpenModelica.rs
 # pins the nightly, SimulationRuntime/rust builds with stable.
-FROM newer-qt AS qt-aarch64-linux
-LABEL org.opencontainers.image.description="OpenModelica build-deps with an aarch64 Linux cross toolchain and Qt"
+FROM rust-nightly AS rust-nightly-aarch64
+LABEL org.opencontainers.image.description="OpenModelica build-deps with an aarch64 Linux cross toolchain"
 ARG RUST_NIGHTLY=nightly-2026-05-31
 # `apt-get build-dep -a arm64 openmodelica` cannot be used: Build-Depends names
 # libboost-all-dev, which pulls libopenmpi-dev -> a native gfortran-11:arm64, and
 # a foreign-arch compiler is not co-installable. So the target-side dev packages
-# are named here -- Build-Depends minus the `:native` host tools, minus Qt5 (the
-# clients are Qt6), minus OpenSceneGraph (Quick3D is the animation backend), and
-# with boost cut to the components the tree links.
+# are named here: Build-Depends minus the `:native` host tools and the GUI
+# libraries, with boost cut to the components the tree links.
 #
 # --force-overwrite is for one packaging bug: libcurl4-gnutls-dev is
 # Multi-Arch: same but its /usr/bin/curl-config differs per architecture. The
 # arm64 copy wins, which is right here -- nothing builds host-side against curl.
-#
-# UNVALIDATED beyond a CLI cross build: derived from Build-Depends, not from a
-# GUI build that succeeded.
 ARG ARM64_DEV_PKGS="\
     libboost-filesystem-dev:arm64 \
     libboost-program-options-dev:arm64 \
@@ -542,21 +536,9 @@ ARG ARM64_DEV_PKGS="\
     liblapack-dev:arm64 \
     libminizip-dev:arm64 \
     libncurses5-dev:arm64 \
-    libqt6core5compat6-dev:arm64 \
-    libqt6opengl6-dev:arm64 \
-    libqt6shadertools6-dev:arm64 \
-    libqt6svg6-dev:arm64 \
     libreadline-dev:arm64 \
     libsqlite3-dev:arm64 \
     libssl-dev:arm64 \
-    libxcursor-dev:arm64 \
-    libxi-dev:arm64 \
-    libxinerama-dev:arm64 \
-    libxrandr-dev:arm64 \
-    qt6-base-dev:arm64 \
-    qt6-quick3d-dev:arm64 \
-    qt6-tools-dev:arm64 \
-    qt6-webengine-dev:arm64 \
     uuid-dev:arm64 \
     zlib1g-dev:arm64"
 RUN export DEBIAN_FRONTEND=noninteractive && . /etc/os-release \
@@ -574,28 +556,28 @@ RUN export DEBIAN_FRONTEND=noninteractive && . /etc/os-release \
        ${ARM64_DEV_PKGS} \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
-RUN rustup target add aarch64-unknown-linux-gnu \
+# Only the files that rustup adds or changes: a chmod of the toolchains copies
+# them into this layer.
+RUN touch /tmp/rustup-stamp \
+  && rustup target add aarch64-unknown-linux-gnu \
   && rustup target add --toolchain ${RUST_NIGHTLY} aarch64-unknown-linux-gnu \
-  && chmod ugo+rwx -R /usr/local/rustup
+  && find "$RUSTUP_HOME" -cnewer /tmp/rustup-stamp -exec chmod ugo+rwX {} + \
+  && rm /tmp/rustup-stamp
 
-# ── rust add-on: full + Rust toolchain + the host Qt kit ──────────────────────
-# Ubuntu only (uses flang). Built with `--target rust`. The cross-compilers stay
-# here -- cargo-xwin and zig build the C libraries for the Windows and macOS
-# targets inside this image -- but a cross *Qt* kit does not: those are the
-# rust-qt-* add-ons below.
+# ── rust add-on: full + Rust toolchains + cross toolchains ────────────────────
+# Ubuntu only (uses flang). Built with `--target rust`. cargo-xwin and zig build
+# the C libraries for the Windows and macOS targets inside this image. The Qt
+# kits of all targets are mounted from the agent (see "Qt kits").
 FROM full AS rust
 LABEL org.opencontainers.image.description="OpenModelica build-deps (Ubuntu) for the Rust targets"
 
-ARG QT_VERSION
-ENV QT_HOST_PATH=/opt/Qt/${QT_VERSION}/gcc_64 \
-  RUSTUP_HOME=/opt/rust/rustup \
+ENV RUSTUP_HOME=/opt/rust/rustup \
   CARGO_HOME=/opt/rust/cargo \
   XWIN_CACHE_DIR=/opt/cargo-xwin \
   CARGO_ZIGBUILD_CACHE_DIR=/opt/cargo-zigbuild \
   ZIG_GLOBAL_CACHE_DIR=/opt/zig-cache \
   PATH=/opt/rust/cargo/bin:$PATH
 
-COPY --from=qt-host /opt/Qt /opt/Qt
 COPY --from=rustdeps /opt/rust /opt/rust
 COPY --from=rustdeps /opt/cargo-xwin /opt/cargo-xwin
 
@@ -636,32 +618,6 @@ RUN export CARGO_HOME=/tmp/zigprime-cargo \
   && cd / && rm -rf /tmp/zigprime /tmp/zigprime-cargo \
   && chmod ugo+rwx -R /opt/zig-cache /opt/cargo-zigbuild
 
-# ── rust-qt-* add-ons: rust + one cross Qt kit ────────────────────────────────
-# One per target the GUI clients are cross-compiled for. Each carries the host
-# kit from `rust` (QT_HOST_PATH, which every cross Qt build needs) plus its own
-# target kit, and nothing for the other targets.
-
-FROM rust AS rust-qt-wasm
-LABEL org.opencontainers.image.description="OpenModelica build-deps for the Qt WebAssembly target"
-ARG QT_VERSION
-ENV EMSDK=/opt/emsdk \
-  PATH=/opt/emsdk:/opt/emsdk/upstream/emscripten:/opt/Qt/${QT_VERSION}/wasm_singlethread/bin:$PATH
-COPY --from=emsdk /opt/emsdk /opt/emsdk
-COPY --from=qt-wasm /opt/Qt /opt/Qt
-
-FROM rust AS rust-qt-win-x86_64
-LABEL org.opencontainers.image.description="OpenModelica build-deps for the Qt x86_64-pc-windows-msvc target"
-COPY --from=qt-win-x86_64 /opt/Qt /opt/Qt
-
-FROM rust AS rust-qt-win-aarch64
-LABEL org.opencontainers.image.description="OpenModelica build-deps for the Qt aarch64-pc-windows-msvc target"
-COPY --from=qt-win-aarch64 /opt/Qt /opt/Qt
-
-# Universal (x86_64 + arm64), so it serves both macOS targets.
-FROM rust AS rust-qt-mac
-LABEL org.opencontainers.image.description="OpenModelica build-deps for the Qt macOS targets"
-COPY --from=qt-mac /opt/Qt /opt/Qt
-
 # .dmg without hdiutil: xorrisofs writes the HFS+ image (mkfs.hfsplus would need a
 # loop mount), libdmg-hfsplus' `dmg` compresses it. Not packaged by Debian.
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
@@ -677,6 +633,14 @@ RUN git clone https://github.com/fanquake/libdmg-hfsplus /tmp/libdmg \
   && install -m 0755 /tmp/libdmg/build/dmg/dmg /usr/local/bin/dmg \
   && rm -rf /tmp/libdmg \
   && dmg 2>&1 | head -1
+
+# ── rust-emscripten add-on: rust + Emscripten ─────────────────────────────────
+# For the web targets. The Qt for WebAssembly kit is mounted from the agent.
+FROM rust AS rust-emscripten
+LABEL org.opencontainers.image.description="OpenModelica build-deps for the WebAssembly targets"
+ENV EMSDK=/opt/emsdk \
+  PATH=/opt/emsdk:/opt/emsdk/upstream/emscripten:$PATH
+COPY --from=emsdk /opt/emsdk /opt/emsdk
 
 # ── OMSimulator add-on: full + X11 dev libs OMSimulator's GUI links against ───
 # Mirrors OMSimulator/.CI/cache/Dockerfile. The AddressSanitizer runtime is not
