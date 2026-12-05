@@ -41,10 +41,7 @@ images:
       VERSION: "26.04"
     addons:
       - rust
-      - rust-qt-wasm
-      - rust-qt-win-x86_64
-      - rust-qt-win-aarch64
-      - rust-qt-mac
+      - rust-emscripten
       - debug
       - omsimulator
 
@@ -71,8 +68,8 @@ images:
       VERSION: "22.04"
     addons:
       - debug
-      - newer-qt
-      - qt-aarch64-linux
+      - rust-nightly
+      - rust-nightly-aarch64
       - omsimulator
 
   - os: debian
@@ -125,6 +122,18 @@ images:
     build_args:
       DISTRO: almalinux
       VERSION: "10"
+    addons: []
+
+  # Not the full build dependencies: only those of the command-line tools of
+  # the Linux nightly, which builds them on EL 8 (rpm/Dockerfile, nightly-cli).
+  - os: almalinux
+    version: "8"
+    context: rpm
+    dockerfile: rpm/Dockerfile
+    target: nightly-cli
+    build_args:
+      DISTRO: almalinux
+      VERSION: "8"
     addons: []
 
   - os: almalinux
