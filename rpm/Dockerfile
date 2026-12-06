@@ -347,6 +347,7 @@ ARG NIGHTLY_CLI_PKGS="\
     uuid-devel \
     which \
     xz \
+    zip \
     zlib-devel"
 RUN dnf install -y dnf-plugins-core epel-release \
   && dnf config-manager --set-enabled powertools \
