@@ -189,16 +189,18 @@ RUN curl https://sh.rustup.rs | bash -s -- -y \
     mkdir -p "$CARGO_HOME/registry" && chmod ugo+rwx -R /opt/rust /opt/cargo-xwin
 
 # ── emsdk: Emscripten, for the rust-emscripten add-on ─────────────────────────
-# Each Qt minor targets one Emscripten version; 6.11.x wants 4.0.7, as 6.10.x
-# did. Ubuntu has 3.1.69.
+# Each Qt minor targets one Emscripten version (QT_EMCC_VERSION in the
+# qconfig.pri of its wasm kit); 6.12.x wants 5.0.5. emsdk tags each release, and
+# its checkout decides the node it installs. Ubuntu has 3.1.69.
 FROM base AS emsdk
+ARG EMSDK_VERSION=5.0.5
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
   && apt-get install -y --no-install-recommends git python3 ca-certificates xz-utils \
-  && git clone --depth 1 https://github.com/emscripten-core/emsdk.git /opt/emsdk \
+  && git clone --depth 1 --branch "${EMSDK_VERSION}" https://github.com/emscripten-core/emsdk.git /opt/emsdk \
   && cd /opt/emsdk \
-  && ./emsdk install 4.0.7 \
-  && ./emsdk activate 4.0.7 \
-  && rm -rf /var/lib/apt/lists/*
+  && ./emsdk install "${EMSDK_VERSION}" \
+  && ./emsdk activate "${EMSDK_VERSION}" \
+  && rm -rf /opt/emsdk/.git /var/lib/apt/lists/*
 
 # ── Qt kits: in no image ──────────────────────────────────────────────────────
 # A kit is 1-2 GB and cannot be a layer that the images share. The kits are in
@@ -211,7 +213,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
 # What follows is what installed the kits into the images, kept as the
 # documentation of what to install. A developer uses the same aqt commands.
 #
-# ARG QT_VERSION=6.11.2
+# ARG QT_VERSION=6.12.1
 # # The desktop kits take the same modules; the wasm one has its own list. No
 # # qtpdf: nothing asks for a Pdf component (the QPdfWriter uses are QtGui), and
 # # it does not resolve for win64_msvc2022_arm64_cross_compiled.
@@ -223,9 +225,10 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
 #
 # FROM base AS qtdeps
 # # Released aqtinstall is 3.3.0, which cannot fetch the Updates.xml checksum from
-# # download.qt.io and so does not see the Qt 6.11 Windows kits at all. Swappable
-# # for aqtinstall>=3.4.0 once that releases.
-# ARG AQTINSTALL="aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@16db45a70b5905ad596941b223469bc86a56901e"
+# # download.qt.io and so does not see the Windows kits of Qt 6.11 and later at
+# # all, nor the versioned Qt WebEngine extension of Qt 6.12. Swappable for
+# # aqtinstall>=3.4.0 once that releases.
+# ARG AQTINSTALL="aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4"
 # # Two jammy-only problems, both from its python being from 2022, and the probe
 # # is what keeps the fix off every other distro. pip 22.0.2 predates
 # # --break-system-packages (pip 23.0) and rejects it outright, and nothing on

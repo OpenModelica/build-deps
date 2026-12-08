@@ -25,7 +25,7 @@
 # <semver> is the version of the images on this branch: MAJOR.MINOR is the
 # next OpenModelica release, PATCH counts the changes that can break a user of
 # the images (see RELEASING.md).
-semver: 2.0.0
+semver: 2.0.1
 
 images:
   # Ubuntu and Debian share apt/Dockerfile; only DISTRO and VERSION differ.
