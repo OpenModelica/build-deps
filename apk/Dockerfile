@@ -107,6 +107,11 @@ RUN apk add --no-cache \
 # OpenBLAS, which also holds BLAS, but there is no libblas.so.
 RUN ln -s libopenblas.so /usr/lib/libblas.so
 
+# The Jenkins uid has no home directory, so cargo would use /.cargo. Give it a
+# writable CARGO_HOME, as the apt and rpm images do.
+ENV CARGO_HOME=/usr/local/cargo
+RUN mkdir -p "$CARGO_HOME" && chmod 0777 "$CARGO_HOME"
+
 # CI mounts fresh named volumes under /cache; Docker seeds an empty volume with
 # the mount point's image permissions, so create them world-writable for the
 # non-root Jenkins uid (emscripten/sccache/runtest/omlibrary caches).
