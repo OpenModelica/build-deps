@@ -54,6 +54,9 @@ RUN printf '%s\n' \
 # Core toolchain and libraries needed to build the OpenModelica compiler.
 # Mirrors OMCompiler/README.Linux.md §1.2 (autotools/cmake, g++/gfortran, clang,
 # LAPACK/BLAS, hdf5, hwloc, boost, libcurl, expat, minizip, ncurses/readline, …).
+# cargo is the stable Rust of the simulation runtimes and libomc_result. It
+# comes from Alpine and not from rustup: the musl target of rustup links the C
+# runtime statically and then cannot build a cdylib.
 RUN apk add --no-cache \
     autoconf \
     automake \
@@ -62,6 +65,7 @@ RUN apk add --no-cache \
     boost-dev \
     build-base \
     bzip2-dev \
+    cargo \
     ccache \
     clang \
     cmake \
@@ -98,6 +102,10 @@ RUN apk add --no-cache \
     xz \
     zip \
     zlib-dev
+
+# The Rust simulation runtime links -llapack -lblas. Alpine's liblapack.so is
+# OpenBLAS, which also holds BLAS, but there is no libblas.so.
+RUN ln -s libopenblas.so /usr/lib/libblas.so
 
 # CI mounts fresh named volumes under /cache; Docker seeds an empty volume with
 # the mount point's image permissions, so create them world-writable for the
