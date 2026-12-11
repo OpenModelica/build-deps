@@ -286,6 +286,33 @@ RUN dnf install -y openssl-devel pkgconfig \
   && dnf clean all \
   && rm -rf /var/cache/dnf
 
+# ── openblas: the OpenBLAS source for nightly-cli ─────────────────────────────
+# A copy of the openblas stage of apt/Dockerfile; see there.
+FROM ${DISTRO}:${VERSION} AS openblas
+ARG OPENBLAS_VERSION="0.3.34"
+ARG OPENBLAS_SHA256="cd7e129868320cc2d033afa920e31202dfe0b8066a5b66661900ccc0f197dfed"
+RUN dnf install -y tar gzip \
+  && dnf clean all \
+  && rm -rf /var/cache/dnf
+RUN curl -sSfL -o /tmp/openblas.tar.gz \
+       "https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz" \
+  && echo "${OPENBLAS_SHA256}  /tmp/openblas.tar.gz" | sha256sum -c - \
+  && mkdir -p /opt/openblas-src \
+  && tar -xzf /tmp/openblas.tar.gz -C /opt/openblas-src --strip-components=1 \
+  && rm /tmp/openblas.tar.gz
+COPY <<'EOF' /opt/openblas-src/build.sh
+set -e
+src=$(dirname "$0")
+prefix=$1
+shift
+cmake -S "$src" -B /tmp/openblas-build -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF \
+  -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+  -DUSE_THREAD=0 -DUSE_LOCKING=1 -DNUM_THREADS=64 -DNOFORTRAN=ON -DC_LAPACK=ON "$@"
+cmake --build /tmp/openblas-build --parallel "$(nproc)" --target install
+rm -rf /tmp/openblas-build
+EOF
+
 # ── nightly-cli: the command-line tools of the Linux nightly on EL 8 ──────────
 # The Rust nightly builds and packages its x86-64 command-line tools here, so
 # that they run on glibc 2.28 (EL 8) and newer. The GUI clients need Qt 6.11,
@@ -373,6 +400,13 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
   && cargo install sccache --locked --version "${SCCACHE_VERSION}" \
   && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git" \
   && chmod ugo+rwx -R /usr/local/rustup /usr/local/cargo
+
+# The OpenBLAS that the nightly bundles. x86-64-v2 is the nightly's baseline;
+# AVX2 and AVX-512 CPUs get their own kernels at run time.
+RUN --mount=type=bind,from=openblas,source=/opt/openblas-src,target=/tmp/openblas-src \
+    CFLAGS=-march=x86-64-v2 sh /tmp/openblas-src/build.sh \
+      /opt/openblas/x86_64-unknown-linux-gnu \
+      -DDYNAMIC_ARCH=ON -DTARGET=PRESCOTT '-DDYNAMIC_LIST=HASWELL;SKYLAKEX'
 
 # CI mounts fresh named volumes under /cache; Docker seeds an empty volume with
 # the mount point's image permissions, so create them world-writable for the
