@@ -479,12 +479,13 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
-# ── openblas: the OpenBLAS source for the nightly add-ons ─────────────────────
+# ── openblas: the OpenBLAS source for the add-ons ─────────────────────────────
 # The OpenModelica nightly bundles a single-threaded OpenBLAS, with USE_LOCKING
-# because parmodauto calls LAPACK from several threads. An add-on mounts this
-# stage and runs `build.sh PREFIX CMAKE-ARGS...` with its CPU options; the
-# prefix is /opt/openblas/<Rust target triple>. The almalinux-8 image
-# (rpm/Dockerfile) has a copy of this stage.
+# because parmodauto calls LAPACK from several threads, and the builds of pull
+# requests use the same one. An add-on mounts this stage and runs
+# `build.sh PREFIX CMAKE-ARGS...` with its CPU options; the prefix is
+# /opt/openblas/<Rust target triple>. The almalinux-8 image (rpm/Dockerfile)
+# has a copy of this stage.
 FROM base AS openblas
 ARG OPENBLAS_VERSION="0.3.34"
 ARG OPENBLAS_SHA256="cd7e129868320cc2d033afa920e31202dfe0b8066a5b66661900ccc0f197dfed"
@@ -678,6 +679,12 @@ RUN git clone https://github.com/fanquake/libdmg-hfsplus /tmp/libdmg \
   && install -m 0755 /tmp/libdmg/build/dmg/dmg /usr/local/bin/dmg \
   && rm -rf /tmp/libdmg \
   && dmg 2>&1 | head -1
+
+# The OpenBLAS of the linux64 build, as in the rust-nightly add-on.
+RUN --mount=type=bind,from=openblas,source=/opt/openblas-src,target=/tmp/openblas-src \
+    CFLAGS=-march=x86-64-v2 sh /tmp/openblas-src/build.sh \
+      /opt/openblas/x86_64-unknown-linux-gnu \
+      -DDYNAMIC_ARCH=ON -DTARGET=PRESCOTT '-DDYNAMIC_LIST=HASWELL;SKYLAKEX'
 
 # The OpenBLAS of the win64 stages, built with clang-cl and the xwin sysroot.
 # x86-64-v2 is the nightly's baseline. clang-cl fails OpenBLAS's AVX-512 check,
