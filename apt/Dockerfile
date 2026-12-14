@@ -35,8 +35,10 @@ ARG VERSION=26.04
 # Re-declare these with a bare `ARG <name>` in a stage to use them there; only a
 # global default reaches a stage that way, never a parent stage's.
 # A new sccache changes cache keys, so every image moves to it at once.
-# rpm/Dockerfile has the same version.
+# rpm/Dockerfile has the same versions.
 ARG SCCACHE_VERSION=0.20.1
+ARG SCCACHE_SHA256=b9af6c4c812c0129478b417e16e01272031ee6324d5b8b30e8a7e8fd461d2b25
+ARG OPENBLAS_VERSION=0.3.34
 
 # ── base: OpenModelica build dependencies only ────────────────────────────────
 FROM ${DISTRO}:${VERSION} AS base
@@ -130,6 +132,37 @@ RUN pip install --no-cache-dir \
     simplejson \
     svgwrite
 
+# ── kits: the prebuilt sccache and OpenBLAS of apt-build's dep-kits.sh ───────
+# The OpenModelica nightly bundles this single-threaded OpenBLAS, and the builds
+# of pull requests use the same one. An add-on copies the one of its target to
+# /opt/openblas/<Rust target triple>. rpm/Dockerfile has a copy of this stage.
+FROM base AS kits
+ARG SCCACHE_VERSION
+ARG SCCACHE_SHA256
+ARG OPENBLAS_VERSION
+ARG KITS_URL=https://build.openmodelica.org/build-deps
+RUN apt-get update \
+  && apt-get install --no-install-recommends -qy curl ca-certificates xz-utils \
+  && rm -rf /var/lib/apt/lists/*
+COPY <<'EOF' /usr/local/bin/get-kit
+#!/bin/sh
+# get-kit NAME VERSION KIT SHA256 DEST
+set -e
+curl -sSfL -o /tmp/kit.tar.xz "$KITS_URL/$1/$2/$1-$2-$3.tar.xz"
+echo "$4  /tmp/kit.tar.xz" | sha256sum -c -
+mkdir -p "$5"
+tar -xJf /tmp/kit.tar.xz -C "$5" --strip-components=1
+rm /tmp/kit.tar.xz
+EOF
+RUN chmod +x /usr/local/bin/get-kit \
+  && get-kit sccache ${SCCACHE_VERSION} linux-x86_64 ${SCCACHE_SHA256} /opt/sccache \
+  && get-kit openblas ${OPENBLAS_VERSION} linux-x86_64 \
+       83fb8a16bf9e535b89c8d2911893391b9cb762ceac02b2f0202e487c5d252840 /opt/openblas/x86_64-unknown-linux-gnu \
+  && get-kit openblas ${OPENBLAS_VERSION} linux-aarch64 \
+       a818179d2647b36abdf6dd62920350d9796bbc0f406ded1521340343f43d111f /opt/openblas/aarch64-unknown-linux-gnu \
+  && get-kit openblas ${OPENBLAS_VERSION} windows-x86_64 \
+       3e21271dea2985c64f65186027d2296f6517f7c5081875f067122dd51f83eb61 /opt/openblas/x86_64-pc-windows-msvc
+
 # ── rustdeps: Dependencies for the Rust build (Ubuntu only) ───────────────────
 # Built once and copied into `rust`. Not used for Debian images.
 FROM base AS rustdeps
@@ -148,11 +181,11 @@ ARG BINARYEN_SHA256="0a18362361ad05465118cd8eeb72edaeec89de6894bc283576ef4e07aa3
 # cargo-zigbuild#477), which detaches the list from `-exported_symbols_list`, so
 # the zigprime cdylib below fails to link for *-apple-darwin.
 ARG CARGO_ZIGBUILD_VERSION="0.23.3"
-ARG SCCACHE_VERSION
 
 ENV RUSTUP_HOME=/opt/rust/rustup \
   CARGO_HOME=/opt/rust/cargo \
   XWIN_CACHE_DIR=/opt/cargo-xwin
+COPY --from=kits /opt/sccache/sccache /opt/rust/cargo/bin/sccache
 
 # Install Rust
 RUN curl https://sh.rustup.rs | bash -s -- -y \
@@ -170,7 +203,6 @@ RUN curl https://sh.rustup.rs | bash -s -- -y \
     . "$CARGO_HOME/env" && \
     which cargo && cargo --version && \
     rustup component add rustc-codegen-cranelift-preview clippy rustfmt rust-src && \
-    cargo install sccache --locked --version "${SCCACHE_VERSION}" && \
     cargo install cargo-nextest --locked && \
     curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" -o /tmp/binaryen.tar.gz && \
     echo "${BINARYEN_SHA256}  /tmp/binaryen.tar.gz" | sha256sum -c - && \
@@ -180,13 +212,11 @@ RUN curl https://sh.rustup.rs | bash -s -- -y \
     rm -rf /tmp/binaryen.tar.gz "/tmp/binaryen-${BINARYEN_VERSION}" && \
     cargo install --locked cargo-xwin && \
     cargo install --locked cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}" && \
-    cargo xwin cache xwin \
-      --xwin-arch x86_64,aarch64 && \
     rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git" \
            "$CARGO_HOME/.package-cache" \
            "$HOME/.rustup/downloads" "$HOME/.rustup/tmp" \
            "${CARGO_TARGET_DIR:-/nonexistent}" && \
-    mkdir -p "$CARGO_HOME/registry" && chmod ugo+rwx -R /opt/rust /opt/cargo-xwin
+    mkdir -p "$CARGO_HOME/registry" /opt/cargo-xwin && chmod ugo+rwx -R /opt/rust /opt/cargo-xwin
 
 # ── emsdk: Emscripten, for the rust-emscripten add-on ─────────────────────────
 # Each Qt minor targets one Emscripten version (QT_EMCC_VERSION in the
@@ -432,18 +462,18 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 COPY --from=venv /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Stable Rust toolchain + sccache, from upstream rustup rather than the distro
-# package, which is only a rustup-init on some of them.
+# Stable Rust toolchain from upstream rustup rather than the distro package,
+# which is only a rustup-init on some of them, and sccache. libssl-dev is for
+# the openssl-sys of omc.
 # The `rust` add-on below overrides this with its own nightly in /opt/rust.
 ENV RUSTUP_HOME=/usr/local/rustup \
   CARGO_HOME=/usr/local/cargo \
   PATH=/usr/local/cargo/bin:$PATH
-ARG SCCACHE_VERSION
+COPY --from=kits /opt/sccache/sccache /usr/local/cargo/bin/sccache
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get update \
   && apt-get install -qy --no-install-recommends curl libssl-dev pkg-config \
   && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
      | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
-  && cargo install sccache --locked --version "${SCCACHE_VERSION}" \
   && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git" \
   && chmod ugo+rwx -R /usr/local/rustup /usr/local/cargo \
   && apt-get clean \
@@ -479,38 +509,6 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
-# ── openblas: the OpenBLAS source for the add-ons ─────────────────────────────
-# The OpenModelica nightly bundles a single-threaded OpenBLAS, with USE_LOCKING
-# because parmodauto calls LAPACK from several threads, and the builds of pull
-# requests use the same one. An add-on mounts this stage and runs
-# `build.sh PREFIX CMAKE-ARGS...` with its CPU options; the prefix is
-# /opt/openblas/<Rust target triple>. The almalinux-8 image (rpm/Dockerfile)
-# has a copy of this stage.
-FROM base AS openblas
-ARG OPENBLAS_VERSION="0.3.34"
-ARG OPENBLAS_SHA256="cd7e129868320cc2d033afa920e31202dfe0b8066a5b66661900ccc0f197dfed"
-RUN apt-get update \
-  && apt-get install --no-install-recommends -qy curl ca-certificates \
-  && rm -rf /var/lib/apt/lists/*
-RUN curl -sSfL -o /tmp/openblas.tar.gz \
-       "https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz" \
-  && echo "${OPENBLAS_SHA256}  /tmp/openblas.tar.gz" | sha256sum -c - \
-  && mkdir -p /opt/openblas-src \
-  && tar -xzf /tmp/openblas.tar.gz -C /opt/openblas-src --strip-components=1 \
-  && rm /tmp/openblas.tar.gz
-COPY <<'EOF' /opt/openblas-src/build.sh
-set -e
-src=$(dirname "$0")
-prefix=$1
-shift
-cmake -S "$src" -B /tmp/openblas-build -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF \
-  -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
-  -DUSE_THREAD=0 -DUSE_LOCKING=1 -DNUM_THREADS=64 -DNOFORTRAN=ON -DC_LAPACK=ON "$@"
-cmake --build /tmp/openblas-build --parallel "$(nproc)" --target install
-rm -rf /tmp/openblas-build
-EOF
-
 # ── rust-nightly add-on: full + the Rust nightly of OpenModelica ──────────────
 # Where the linux64 stages of the Rust nightly run. Not FROM rust: `full` has
 # rustup and sccache already, and the nightly hands the wasm artifacts over
@@ -537,12 +535,7 @@ RUN rustup toolchain install ${RUST_NIGHTLY} --profile minimal \
       --component rustfmt --component rust-src \
       --target wasm32-unknown-unknown --target wasm32-wasip1 \
   && chmod -R ugo+rwX "$RUSTUP_HOME"/toolchains/${RUST_NIGHTLY}-* "$RUSTUP_HOME"/update-hashes
-# The nightly's x86-64 baseline is x86-64-v2. AVX2 and AVX-512 CPUs get their
-# own kernels at run time.
-RUN --mount=type=bind,from=openblas,source=/opt/openblas-src,target=/tmp/openblas-src \
-    CFLAGS=-march=x86-64-v2 sh /tmp/openblas-src/build.sh \
-      /opt/openblas/x86_64-unknown-linux-gnu \
-      -DDYNAMIC_ARCH=ON -DTARGET=PRESCOTT '-DDYNAMIC_LIST=HASWELL;SKYLAKEX'
+COPY --from=kits /opt/openblas/x86_64-unknown-linux-gnu /opt/openblas/x86_64-unknown-linux-gnu
 
 # ── rust-nightly-aarch64 add-on: an aarch64 Linux cross toolchain ────────────
 # Ubuntu only: the arm64 packages come from ports.ubuntu.com. Cross-compiles the
@@ -604,16 +597,14 @@ RUN touch /tmp/rustup-stamp \
   && rustup target add --toolchain ${RUST_NIGHTLY} aarch64-unknown-linux-gnu \
   && find "$RUSTUP_HOME" -cnewer /tmp/rustup-stamp -exec chmod ugo+rwX {} + \
   && rm /tmp/rustup-stamp
-# ARMV8 only: most aarch64 kernel sets have its GEMM kernel.
-RUN --mount=type=bind,from=openblas,source=/opt/openblas-src,target=/tmp/openblas-src \
-    sh /tmp/openblas-src/build.sh /opt/openblas/aarch64-unknown-linux-gnu \
-      -DTARGET=ARMV8 -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-      -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
+COPY --from=kits /opt/openblas/aarch64-unknown-linux-gnu /opt/openblas/aarch64-unknown-linux-gnu
 
 # ── rust add-on: full + Rust toolchains + cross toolchains ────────────────────
 # Ubuntu only (uses flang). Built with `--target rust`. cargo-xwin and zig build
 # the C libraries for the Windows and macOS targets inside this image. The Qt
-# kits of all targets are mounted from the agent (see "Qt kits").
+# kits of all targets are mounted from the agent (see "Qt kits"), and so is the
+# xwin kit of apt-build's dep-kits.sh at $XWIN_CACHE_DIR/xwin: the MSVC CRT and
+# the Windows SDK must not be redistributed.
 FROM full AS rust
 LABEL org.opencontainers.image.description="OpenModelica build-deps (Ubuntu) for the Rust targets"
 
@@ -680,48 +671,9 @@ RUN git clone https://github.com/fanquake/libdmg-hfsplus /tmp/libdmg \
   && rm -rf /tmp/libdmg \
   && dmg 2>&1 | head -1
 
-# The OpenBLAS of the linux64 build, as in the rust-nightly add-on.
-RUN --mount=type=bind,from=openblas,source=/opt/openblas-src,target=/tmp/openblas-src \
-    CFLAGS=-march=x86-64-v2 sh /tmp/openblas-src/build.sh \
-      /opt/openblas/x86_64-unknown-linux-gnu \
-      -DDYNAMIC_ARCH=ON -DTARGET=PRESCOTT '-DDYNAMIC_LIST=HASWELL;SKYLAKEX'
-
-# The OpenBLAS of the win64 stages, built with clang-cl and the xwin sysroot.
-# x86-64-v2 is the nightly's baseline. clang-cl fails OpenBLAS's AVX-512 check,
-# so AVX2 only, and it reads OpenBLAS's -Wall as -Weverything, so -w.
-RUN --mount=type=bind,from=openblas,source=/opt/openblas-src,target=/tmp/openblas-src <<'EOF'
-set -e
-x="$XWIN_CACHE_DIR/xwin"
-f="--target=x86_64-pc-windows-msvc -fuse-ld=lld-link -Wno-unused-command-line-argument"
-for d in crt/include sdk/include/ucrt sdk/include/um sdk/include/shared; do
-  f="$f /imsvc$x/$d"
-done
-l=""
-for d in crt/lib sdk/lib/um sdk/lib/ucrt; do
-  l="$l -libpath:$x/$d/x86_64"
-done
-cat > /tmp/xwin.cmake <<EOT
-set(CMAKE_SYSTEM_NAME Windows)
-set(CMAKE_SYSTEM_PROCESSOR AMD64)
-set(CMAKE_SYSTEM_VERSION 10.0)
-set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
-set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
-set(CMAKE_C_COMPILER clang-cl)
-set(CMAKE_C_COMPILER_TARGET x86_64-pc-windows-msvc)
-set(CMAKE_AR llvm-lib)
-set(CMAKE_RC_COMPILER llvm-rc)
-set(CMAKE_C_FLAGS_INIT "$f")
-set(CMAKE_ASM_FLAGS_INIT "$f")
-set(CMAKE_SHARED_LINKER_FLAGS_INIT "$l")
-set(CMAKE_EXE_LINKER_FLAGS_INIT "$l")
-EOT
-CFLAGS="-march=x86-64-v2 -w" sh /tmp/openblas-src/build.sh \
-  /opt/openblas/x86_64-pc-windows-msvc \
-  -DDYNAMIC_ARCH=ON -DTARGET=PRESCOTT -DDYNAMIC_LIST=HASWELL -DLIBNAMEPREFIX=lib \
-  -DCMAKE_TOOLCHAIN_FILE=/tmp/xwin.cmake
-rm /tmp/xwin.cmake
-EOF
+# The OpenBLAS of the linux64 and win64 builds.
+COPY --from=kits /opt/openblas/x86_64-unknown-linux-gnu /opt/openblas/x86_64-unknown-linux-gnu
+COPY --from=kits /opt/openblas/x86_64-pc-windows-msvc /opt/openblas/x86_64-pc-windows-msvc
 
 # ── rust-emscripten add-on: rust + Emscripten ─────────────────────────────────
 # For the web targets. The Qt for WebAssembly kit is mounted from the agent.
