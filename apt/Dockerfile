@@ -196,6 +196,7 @@ RUN curl https://sh.rustup.rs | bash -s -- -y \
       --target aarch64-pc-windows-msvc \
       --target x86_64-apple-darwin \
       --target aarch64-apple-darwin \
+      --target x86_64-unknown-freebsd \
       --target wasm32-unknown-unknown \
       --target wasm32-wasip1 \
       --target wasm32-unknown-emscripten \
@@ -649,7 +650,7 @@ RUN export CARGO_HOME=/tmp/zigprime-cargo \
   && mkdir -p /tmp/zigprime/src && cd /tmp/zigprime \
   && printf '[package]\nname = "zigprime"\nversion = "0.0.0"\nedition = "2021"\n[lib]\ncrate-type = ["cdylib"]\n' > Cargo.toml \
   && echo '#[no_mangle] pub extern "C" fn zigprime() {}' > src/lib.rs \
-  && for t in aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do \
+  && for t in aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-freebsd; do \
        cargo zigbuild --release --target "$t" || exit 1; \
      done \
   && cd / && rm -rf /tmp/zigprime /tmp/zigprime-cargo \
