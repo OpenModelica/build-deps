@@ -161,7 +161,9 @@ RUN chmod +x /usr/local/bin/get-kit \
   && get-kit openblas ${OPENBLAS_VERSION} linux-aarch64 \
        a818179d2647b36abdf6dd62920350d9796bbc0f406ded1521340343f43d111f /opt/openblas/aarch64-unknown-linux-gnu \
   && get-kit openblas ${OPENBLAS_VERSION} windows-x86_64 \
-       3e21271dea2985c64f65186027d2296f6517f7c5081875f067122dd51f83eb61 /opt/openblas/x86_64-pc-windows-msvc
+       3e21271dea2985c64f65186027d2296f6517f7c5081875f067122dd51f83eb61 /opt/openblas/x86_64-pc-windows-msvc \
+  && get-kit openblas ${OPENBLAS_VERSION} freebsd-x86_64 \
+       ccfd89c055de0d642a3c2526fdaff37711cfa4780e08ca123c9d4d5466c511ce /opt/openblas/x86_64-unknown-freebsd
 
 # ── rustdeps: Dependencies for the Rust build (Ubuntu only) ───────────────────
 # Built once and copied into `rust`. Not used for Debian images.
@@ -672,9 +674,10 @@ RUN git clone https://github.com/fanquake/libdmg-hfsplus /tmp/libdmg \
   && rm -rf /tmp/libdmg \
   && dmg 2>&1 | head -1
 
-# The OpenBLAS of the linux64 and win64 builds.
+# The OpenBLAS of the linux64, win64 and freebsd-x86_64 builds.
 COPY --from=kits /opt/openblas/x86_64-unknown-linux-gnu /opt/openblas/x86_64-unknown-linux-gnu
 COPY --from=kits /opt/openblas/x86_64-pc-windows-msvc /opt/openblas/x86_64-pc-windows-msvc
+COPY --from=kits /opt/openblas/x86_64-unknown-freebsd /opt/openblas/x86_64-unknown-freebsd
 
 # ── rust-emscripten add-on: rust + Emscripten ─────────────────────────────────
 # For the web targets. The Qt for WebAssembly kit is mounted from the agent.
